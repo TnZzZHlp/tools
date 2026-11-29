@@ -13,22 +13,27 @@ use walkdir::{DirEntry, WalkDir};
 
 use crate::{
     codecs::{self, Format, HeicCodec, Input},
-    orientation::{Classifier, Decision, compose},
+    orientation::{Classifier, Decision, Layout, ModelKind, compose},
     output::{Output, safe_regular, write_original},
 };
 
 const MAX_FILE_BYTES: u64 = 128 * 1024 * 1024;
 
+#[allow(clippy::too_many_arguments)]
 pub fn run(
     source: &Path,
     output: &Output,
     jobs: usize,
     threshold: f32,
+    model_kind: ModelKind,
+    model_path: Option<&Path>,
+    layout: Layout,
     show_progress: bool,
     report: &mut impl Write,
 ) -> Result<bool> {
     let start = Instant::now();
-    let classifier = Classifier::load().context("could not load embedded orientation model")?;
+    let classifier =
+        Classifier::load(model_kind, model_path).context("could not load orientation model")?;
     let heic = HeicCodec::load();
     let pipeline = Pipeline {
         source,
@@ -36,6 +41,7 @@ pub fn run(
         classifier,
         heic,
         threshold,
+        layout,
     };
     let workers = rayon::ThreadPoolBuilder::new().num_threads(jobs).build()?;
     let entries = WalkDir::new(source)
@@ -105,6 +111,7 @@ struct Pipeline<'a> {
     classifier: Classifier,
     heic: HeicCodec,
     threshold: f32,
+    layout: Layout,
 }
 
 impl Pipeline<'_> {
@@ -136,7 +143,7 @@ impl Pipeline<'_> {
         let (turns, score) =
             match self
                 .classifier
-                .classify(&image.pixels, image.orientation, self.threshold)?
+                .classify(&image.pixels, image.orientation, self.threshold, self.layout)?
             {
                 Decision::Uncertain { score, reason } => {
                     return self.unchanged(

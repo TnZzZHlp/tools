@@ -2,3 +2,8 @@ PP-LCNet_x1_0_doc_ori ONNX model by PaddlePaddle.
 Source: https://huggingface.co/PaddlePaddle/PP-LCNet_x1_0_doc_ori_onnx/tree/7330ab7039123e46af2dc03154b9969aa412c61d
 License: Apache License 2.0 (Apache-2.0.txt).
 SHA-256: af9a0a4f317ff0709ce752067807f819cb15d883f8ecad89f28df1c6ee2d9c92
+
+docTR / OnnxTR mobilenet_v3_small_page_orientation ONNX model by Mindee / Felix92.
+Source: https://huggingface.co/Felix92/onnxtr-mobilenet-v3-small-page-orientation/tree/068655e034721a1e90b355762943c4c57b7dfff8
+License: Apache License 2.0 (Apache-2.0.txt).
+SHA-256: d3f76d7972a0bb94eb034a0b48656839d79d9c67f33fe21dacf60dee2cee14fe

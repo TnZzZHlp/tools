@@ -4,12 +4,50 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 
 use crate::{
     batch,
+    orientation::{Layout, ModelKind},
     output::{Output, create_output_root},
 };
+
+#[derive(Clone, Copy, ValueEnum)]
+enum CliModel {
+    #[value(name = "pp-lcnet")]
+    PpLcnet,
+    #[value(name = "doctr")]
+    Doctr,
+    #[value(name = "ensemble")]
+    Ensemble,
+}
+
+impl From<CliModel> for ModelKind {
+    fn from(value: CliModel) -> Self {
+        match value {
+            CliModel::PpLcnet => Self::PpLcnet,
+            CliModel::Doctr => Self::Doctr,
+            CliModel::Ensemble => Self::Ensemble,
+        }
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum CliLayout {
+    Auto,
+    Portrait,
+    Landscape,
+}
+
+impl From<CliLayout> for Layout {
+    fn from(value: CliLayout) -> Self {
+        match value {
+            CliLayout::Auto => Self::Auto,
+            CliLayout::Portrait => Self::Portrait,
+            CliLayout::Landscape => Self::Landscape,
+        }
+    }
+}
 
 #[derive(Parser)]
 #[command(
@@ -38,6 +76,25 @@ struct Args {
     jobs: Option<u8>,
     #[arg(long, default_value_t = 0.85, value_parser = parse_confidence, help = "Minimum model score to accept a direction")]
     confidence: f32,
+    #[arg(
+        long,
+        value_enum,
+        help = "Orientation model preset (default: ensemble; pp-lcnet when --model-path is set)"
+    )]
+    model: Option<CliModel>,
+    #[arg(
+        long,
+        value_name = "ONNX_FILE",
+        help = "Load an external 4-class ONNX orientation model using the selected --model preprocessing profile (pp-lcnet or doctr)"
+    )]
+    model_path: Option<PathBuf>,
+    #[arg(
+        long,
+        value_enum,
+        default_value_t = CliLayout::Auto,
+        help = "Constrain expected upright page orientation (auto, portrait, or landscape)"
+    )]
+    layout: CliLayout,
     #[arg(long, help = "Do not show the terminal progress bar")]
     no_progress: bool,
 }
@@ -65,11 +122,19 @@ pub fn run() -> Result<bool> {
         .jobs
         .map(usize::from)
         .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |count| count.get()));
+    let model_kind = match args.model {
+        Some(model) => model.into(),
+        None if args.model_path.is_some() => ModelKind::PpLcnet,
+        None => ModelKind::Ensemble,
+    };
     batch::run(
         &input,
         &output,
         jobs,
         args.confidence,
+        model_kind,
+        args.model_path.as_deref(),
+        args.layout.into(),
         !args.no_progress,
         &mut BufWriter::new(io::stdout().lock()),
     )
