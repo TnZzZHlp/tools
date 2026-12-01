@@ -54,6 +54,11 @@ const router = createRouter({
       component: () => import('@/views/PdfMergeView.vue'),
     },
     {
+      path: '/tools/files/pdf-to-image',
+      name: 'pdf-to-image',
+      component: () => import('@/views/PdfToImageView.vue'),
+    },
+    {
       path: '/company',
       name: 'company-tools',
       component: () => import('@/views/CompanyToolsView.vue'),
