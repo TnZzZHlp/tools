@@ -920,3 +920,94 @@ export function splitEmbeddedOptions(rawStem: string): {
     options: parsedOptions,
   }
 }
+
+export interface ExamExportOptions {
+  /** 是否包含答案、解析、步骤、难度与知识点；false 用于生成发给学生的空白试卷 */
+  includeAnswers?: boolean
+  /** 是否自动跳过题干为空的题目（以及空题组/空大题） */
+  skipEmptyQuestions?: boolean
+}
+
+export function prepareExamDocumentForExport(
+  doc: ExamDocument,
+  options: ExamExportOptions = {},
+): ExamDocument {
+  const includeAnswers = options.includeAnswers ?? true
+  const skipEmpty = options.skipEmptyQuestions ?? false
+
+  const sections = doc.sections
+    .map((section) => {
+      const items = section.items
+        .map((item) => {
+          if (item.kind === 'standard') {
+            if (skipEmpty && !item.stem.trim()) return null
+            if (includeAnswers) return item
+            return {
+              ...item,
+              difficulty: '' as const,
+              knowledgePoints: '',
+              answer: '',
+              analysis: '',
+              steps: [],
+            }
+          }
+
+          if (item.kind === 'compound') {
+            const subQuestions = item.subQuestions
+              .filter((sub) => !skipEmpty || sub.stem.trim().length > 0)
+              .map((sub) =>
+                includeAnswers
+                  ? sub
+                  : {
+                      ...sub,
+                      answer: '',
+                      analysis: '',
+                      steps: [],
+                    },
+              )
+            if (skipEmpty && (!item.stem.trim() || subQuestions.length === 0)) {
+              return null
+            }
+            return {
+              ...item,
+              difficulty: includeAnswers ? item.difficulty : ('' as const),
+              knowledgePoints: includeAnswers ? item.knowledgePoints : '',
+              subQuestions,
+            }
+          }
+
+          const questions = item.questions
+            .filter((child) => !skipEmpty || child.stem.trim().length > 0)
+            .map((child) =>
+              includeAnswers
+                ? child
+                : {
+                    ...child,
+                    answer: '',
+                    analysis: '',
+                    steps: [],
+                  },
+            )
+          if (skipEmpty && (!item.passage.trim() || questions.length === 0)) {
+            return null
+          }
+          return {
+            ...item,
+            questions,
+          }
+        })
+        .filter((item): item is NonNullable<typeof item> => item !== null)
+
+      if (skipEmpty && items.length === 0) return null
+      return {
+        ...section,
+        items,
+      }
+    })
+    .filter((section): section is NonNullable<typeof section> => section !== null)
+
+  return {
+    title: doc.title.trim() || '未命名试卷',
+    sections,
+  }
+}

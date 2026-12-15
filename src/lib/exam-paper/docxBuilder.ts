@@ -1,4 +1,9 @@
-import { buildRenderedParagraphs, type RenderedParagraph } from './render'
+import {
+  buildRenderedParagraphs,
+  prepareExamDocumentForExport,
+  type ExamExportOptions,
+  type RenderedParagraph,
+} from './render'
 import type { ExamDocument } from './types'
 import { createZipBytes } from './zip'
 
@@ -240,9 +245,15 @@ export function sanitizeFilename(title: string): string {
   return cleaned || '试卷'
 }
 
-export function downloadDocxFile(doc: ExamDocument): string {
-  const filename = `${sanitizeFilename(doc.title)}.docx`
-  const blob = buildExamDocxBlob(doc)
+export interface DownloadDocxOptions extends ExamExportOptions {
+  filenameSuffix?: string
+}
+
+export function downloadDocxFile(doc: ExamDocument, options: DownloadDocxOptions = {}): string {
+  const prepared = prepareExamDocumentForExport(doc, options)
+  const suffix = options.filenameSuffix ?? ''
+  const filename = `${sanitizeFilename(prepared.title)}${suffix}.docx`
+  const blob = buildExamDocxBlob(prepared)
   const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
   link.href = url

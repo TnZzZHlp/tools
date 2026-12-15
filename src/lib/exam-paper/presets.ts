@@ -21,12 +21,12 @@ export interface SectionPreset {
 export const SECTION_PRESETS: SectionPreset[] = [
   {
     id: 'choice',
-    label: '选择题',
+    label: '单项选择题',
     create: () =>
       createSection({
-        title: '选择题',
+        title: '单项选择题',
         scoreMode: 'uniform',
-        scorePerQuestion: 3,
+        scorePerQuestion: 2,
         items: [
           createStandardQuestion({
             options: [
@@ -41,12 +41,12 @@ export const SECTION_PRESETS: SectionPreset[] = [
   },
   {
     id: 'multi-choice',
-    label: '多选题',
+    label: '多项选择题',
     create: () =>
       createSection({
         title: '多项选择题',
         scoreMode: 'uniform',
-        scorePerQuestion: 4,
+        scorePerQuestion: 3,
         items: [
           createStandardQuestion({
             options: [
@@ -60,37 +60,14 @@ export const SECTION_PRESETS: SectionPreset[] = [
       }),
   },
   {
-    id: 'reading-group',
-    label: '阅读理解 / 题组',
+    id: 'true-false',
+    label: '判断题',
     create: () =>
       createSection({
-        title: '阅读理解',
+        title: '判断题',
         scoreMode: 'uniform',
         scorePerQuestion: 2,
-        items: [
-          createQuestionGroup({
-            delimiterStyle: 'chinese-paren',
-            passage: '',
-            questions: [
-              createGroupChildQuestion({
-                options: [
-                  { label: 'A', text: '' },
-                  { label: 'B', text: '' },
-                  { label: 'C', text: '' },
-                  { label: 'D', text: '' },
-                ],
-              }),
-              createGroupChildQuestion({
-                options: [
-                  { label: 'A', text: '' },
-                  { label: 'B', text: '' },
-                  { label: 'C', text: '' },
-                  { label: 'D', text: '' },
-                ],
-              }),
-            ],
-          }),
-        ],
+        items: [createStandardQuestion()],
       }),
   },
   {
@@ -100,18 +77,57 @@ export const SECTION_PRESETS: SectionPreset[] = [
       createSection({
         title: '填空题',
         scoreMode: 'uniform',
-        scorePerQuestion: 3,
+        scorePerQuestion: 2,
+        items: [createStandardQuestion()],
+      }),
+  },
+  {
+    id: 'term-explain',
+    label: '名词解释',
+    create: () =>
+      createSection({
+        title: '名词解释',
+        scoreMode: 'uniform',
+        scorePerQuestion: 4,
+        items: [createStandardQuestion()],
+      }),
+  },
+  {
+    id: 'short-answer',
+    label: '简答题',
+    create: () =>
+      createSection({
+        title: '简答题',
+        scoreMode: 'uniform',
+        scorePerQuestion: 6,
         items: [createStandardQuestion()],
       }),
   },
   {
     id: 'essay',
-    label: '解答题',
+    label: '论述题 / 计算题',
     create: () =>
       createSection({
-        title: '解答题',
+        title: '论述题',
         scoreMode: 'per-question',
-        items: [createStandardQuestion({ score: 10 })],
+        items: [createStandardQuestion({ score: 15 })],
+      }),
+  },
+  {
+    id: 'reading-group',
+    label: '材料分析 / 案例题',
+    create: () =>
+      createSection({
+        title: '材料分析题',
+        scoreMode: 'uniform',
+        scorePerQuestion: 5,
+        items: [
+          createQuestionGroup({
+            delimiterStyle: 'chinese-paren',
+            passage: '',
+            questions: [createGroupChildQuestion(), createGroupChildQuestion()],
+          }),
+        ],
       }),
   },
   {
@@ -289,9 +305,9 @@ export function createEmptyExamDocument(): ExamDocument {
     title: '未命名试卷',
     sections: [
       createSection({
-        title: '选择题',
+        title: '单项选择题',
         scoreMode: 'uniform',
-        scorePerQuestion: 3,
+        scorePerQuestion: 2,
         items: [
           createStandardQuestion({
             options: [

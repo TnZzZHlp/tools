@@ -1,21 +1,21 @@
 <script setup lang="ts">
-import { onMounted, provide, ref } from 'vue'
+import { computed, onMounted, provide, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import {
-  AlertTriangle,
   ArrowLeft,
+  Check,
   CheckCircle2,
   Download,
   Eye,
   EyeOff,
   FileCode2,
-  FileSpreadsheet,
+  FileText,
   Info,
   ListTree,
   Monitor,
   Moon,
+  MoreHorizontal,
   RotateCcw,
-  Settings2,
   SlidersHorizontal,
   Sparkles,
   Sun,
@@ -27,6 +27,17 @@ import ExamFocusedEditor from '@/components/exam-paper/ExamFocusedEditor.vue'
 import ExamImportDialog from '@/components/exam-paper/ExamImportDialog.vue'
 import ExamOutlineSidebar from '@/components/exam-paper/ExamOutlineSidebar.vue'
 import ExamPaperPreview from '@/components/exam-paper/ExamPaperPreview.vue'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -45,7 +56,6 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import {
   Sheet,
   SheetContent,
@@ -65,7 +75,12 @@ import {
 import { useTheme } from '@/composables/useTheme'
 import { downloadDocxFile, sanitizeFilename } from '@/lib/exam-paper/docxBuilder'
 import { serializeExamJson } from '@/lib/exam-paper/parser'
-import { formatScore, type ValidationIssue } from '@/lib/exam-paper/render'
+import {
+  computePaperStats,
+  formatScore,
+  prepareExamDocumentForExport,
+  type ValidationIssue,
+} from '@/lib/exam-paper/render'
 import type { ExamDocument } from '@/lib/exam-paper/types'
 
 function tryUseToast() {
@@ -99,10 +114,16 @@ const mobileTab = ref<'edit' | 'preview'>('edit')
 const outlineSheetOpen = ref(false)
 const importDialogOpen = ref(false)
 const specDialogOpen = ref(false)
-const issuesPopoverOpen = ref(false)
-const advancedPopoverOpen = ref(false)
+const advancedDialogOpen = ref(false)
+const exportDialogOpen = ref(false)
 const showPreview = ref(true)
 const exporting = ref(false)
+
+type ExportVariant = 'student' | 'teacher' | 'both'
+const exportVariant = ref<ExportVariant>('student')
+const skipEmptyOnExport = ref(true)
+
+const pendingPresetConfirm = ref<'sample' | 'empty' | null>(null)
 
 const ADVANCED_FIELD_ITEMS: Array<{
   key: AdvancedFieldKey
@@ -113,31 +134,85 @@ const ADVANCED_FIELD_ITEMS: Array<{
   {
     key: 'answer',
     id: 'advanced-field-answer',
-    label: '【答案】',
-    description: '题目与子题答案输入及选项快选',
-  },
-  {
-    key: 'difficulty',
-    id: 'advanced-field-difficulty',
-    label: '【难度】',
-    description: '容易至困难五档难度选择',
-  },
-  {
-    key: 'knowledge',
-    id: 'advanced-field-knowledge',
-    label: '【知识点】',
-    description: '知识点标签输入与同卷复用',
+    label: '参考答案',
+    description: '在每道题下方显示【答案】输入框',
   },
   {
     key: 'analysis',
     id: 'advanced-field-analysis',
-    label: '【解析】',
-    description: '题目解析与解题步骤编辑',
+    label: '题目解析与评分步骤',
+    description: '在每道题下方显示【解析】与【步骤】输入框',
+  },
+  {
+    key: 'difficulty',
+    id: 'advanced-field-difficulty',
+    label: '难度标记',
+    description: '为题目选择“容易”到“困难”五档难度',
+  },
+  {
+    key: 'knowledge',
+    id: 'advanced-field-knowledge',
+    label: '知识点标签',
+    description: '标注考查知识点，支持同卷复用',
   },
 ]
 
+const formattedSavedTime = computed(() => {
+  const dt = editor.lastSavedAt.value
+  if (!dt) return ''
+  const hh = String(dt.getHours()).padStart(2, '0')
+  const mm = String(dt.getMinutes()).padStart(2, '0')
+  return `${hh}:${mm}`
+})
+
+const scoreSummary = computed(() => {
+  const total = editor.stats.value.totalScore
+  const rounded = Math.round(total * 100) / 100
+  if (rounded === 100) {
+    return {
+      text: '总分 100 分',
+      hint: '已满 100 分',
+      tone: 'accent' as const,
+    }
+  }
+  if (rounded === 0) {
+    return {
+      text: '总分 0 分',
+      hint: '暂未设置分值',
+      tone: 'outline' as const,
+    }
+  }
+  if (rounded < 100) {
+    const diff = Math.round((100 - rounded) * 100) / 100
+    return {
+      text: `总分 ${formatScore(rounded)} 分`,
+      hint: `距 100 分差 ${formatScore(diff)} 分`,
+      tone: 'outline' as const,
+    }
+  }
+  const over = Math.round((rounded - 100) * 100) / 100
+  return {
+    text: `总分 ${formatScore(rounded)} 分`,
+    hint: `超出 100 分 ${formatScore(over)} 分`,
+    tone: 'accent-alt' as const,
+  }
+})
+
+const exportPreviewStats = computed(() => {
+  const prepared = prepareExamDocumentForExport(editor.doc.value, {
+    includeAnswers: exportVariant.value !== 'student',
+    skipEmptyQuestions: skipEmptyOnExport.value,
+  })
+  return computePaperStats(prepared)
+})
+
+const canDownloadWithCurrentOptions = computed(() => {
+  if (editor.errorIssues.value.length === 0) return true
+  return skipEmptyOnExport.value && exportPreviewStats.value.questionCount > 0
+})
+
 onMounted(() => {
-  document.title = '试卷模板 · Tools'
+  document.title = '试卷制作 · Tools'
 })
 
 function notify(
@@ -150,18 +225,27 @@ function notify(
 
 function handleUndo() {
   if (editor.undo()) {
-    notify('已撤销上一步结构变更')
+    notify('已撤销上一步操作')
   }
 }
 
-function handleLoadPreset(kind: 'sample' | 'empty' | 'skeleton') {
+function requestLoadPreset(kind: 'sample' | 'empty') {
+  pendingPresetConfirm.value = kind
+}
+
+function confirmLoadPreset() {
+  const kind = pendingPresetConfirm.value
+  pendingPresetConfirm.value = null
+  if (!kind) return
+  applyPreset(kind)
+}
+
+function applyPreset(kind: 'sample' | 'empty') {
   editor.loadPresetDocument(kind)
   if (kind === 'sample') {
-    notify('已填入示例试卷', '包含选择题、子母题、阅读理解题组、填空题与解答题示例。', 'success')
-  } else if (kind === 'skeleton') {
-    notify('已载入标准综合卷骨架', '包含 5 道选择题、3 道填空题与 2 道解答题空模板。', 'success')
+    notify('已载入示例试卷', '您可以对照了解排版效果，随时可点击“更多 → 新建空白试卷”重新开始。', 'success')
   } else {
-    notify('已新建空白试卷', '可直接在聚焦编辑区输入试题。')
+    notify('已新建空白试卷', '从第 1 题开始，一题接一题填写即可。', 'success')
   }
 }
 
@@ -174,20 +258,50 @@ function handleImportApply(imported: ExamDocument, mode: 'replace' | 'append') {
   }
 }
 
-function handleExportDocx() {
+function openExportDialog() {
+  exportVariant.value = editor.hasAnyAnswerOrAnalysis.value ? 'both' : 'student'
+  skipEmptyOnExport.value = editor.errorIssues.value.length > 0
+  exportDialogOpen.value = true
+}
+
+function handleConfirmExportDocx() {
   if (exporting.value) return
-  if (editor.errorIssues.value.length > 0) {
-    issuesPopoverOpen.value = true
-    notify('请先修正模板错误', editor.errorIssues.value[0]?.message ?? '存在必填项缺失。', 'danger')
+  if (!canDownloadWithCurrentOptions.value) {
+    notify('当前没有可导出的有效题目', '请先填写至少一道题目的题干内容。', 'danger')
     return
   }
 
   exporting.value = true
   try {
-    const filename = downloadDocxFile(editor.doc.value)
-    notify('Word 试卷已生成', `已下载 ${filename}`, 'success')
+    const skipEmpty = editor.errorIssues.value.length > 0 && skipEmptyOnExport.value
+    if (exportVariant.value === 'both') {
+      const studentFile = downloadDocxFile(editor.doc.value, {
+        includeAnswers: false,
+        skipEmptyQuestions: skipEmpty,
+        filenameSuffix: '_试卷',
+      })
+      const teacherFile = downloadDocxFile(editor.doc.value, {
+        includeAnswers: true,
+        skipEmptyQuestions: skipEmpty,
+        filenameSuffix: '_参考答案',
+      })
+      notify('已下载两份 Word 文档', `学生卷：${studentFile}；答案卷：${teacherFile}`, 'success')
+    } else if (exportVariant.value === 'teacher') {
+      const filename = downloadDocxFile(editor.doc.value, {
+        includeAnswers: true,
+        skipEmptyQuestions: skipEmpty,
+      })
+      notify('Word 试卷已下载', `文件名：${filename}，可在浏览器下载记录中打开。`, 'success')
+    } else {
+      const filename = downloadDocxFile(editor.doc.value, {
+        includeAnswers: false,
+        skipEmptyQuestions: skipEmpty,
+      })
+      notify('Word 试卷已下载', `文件名：${filename}，可在浏览器下载记录中打开。`, 'success')
+    }
+    exportDialogOpen.value = false
   } catch (err) {
-    notify('导出失败', err instanceof Error ? err.message : '生成 .docx 文件时发生错误。', 'danger')
+    notify('下载失败', err instanceof Error ? err.message : '生成 Word 文档时发生错误。', 'danger')
   } finally {
     exporting.value = false
   }
@@ -204,12 +318,12 @@ function handleExportJson() {
   link.click()
   document.body.removeChild(link)
   setTimeout(() => URL.revokeObjectURL(url), 1000)
-  notify('已导出 JSON 数据', '可用于备份或二次导入编辑。')
+  notify('已保存试卷备份文件', '下次可通过“导入旧卷 → 备份恢复”继续编辑。')
 }
 
 function handleIssueClick(issue: ValidationIssue) {
   editor.jumpToIssue(issue)
-  issuesPopoverOpen.value = false
+  exportDialogOpen.value = false
   mobileTab.value = 'edit'
 }
 
@@ -226,16 +340,16 @@ function handlePreviewSelect(payload: { sectionId?: string; itemId?: string; chi
   <div
     class="flex min-h-[100dvh] w-full flex-col bg-surface text-ink lg:h-[100dvh] lg:overflow-hidden"
   >
-    <!-- Top Compact Workspace Bar -->
+    <!-- Top Workspace Bar -->
     <header
-      class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line bg-raised px-3 py-2 sm:px-4"
+      class="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-line bg-raised px-3 py-2.5 sm:px-4"
     >
-      <div class="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+      <div class="flex min-w-0 flex-1 flex-wrap items-center gap-2.5">
         <RouterLink
           to="/"
           aria-label="返回工具集首页"
           title="返回首页"
-          class="inline-flex size-8 shrink-0 items-center justify-center rounded-control border border-line bg-surface text-ink-muted transition-colors hover:bg-control hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink focus-visible:outline-solid"
+          class="inline-flex size-9 shrink-0 items-center justify-center rounded-control border border-line bg-surface text-ink-muted transition-colors hover:bg-control hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink focus-visible:outline-solid"
         >
           <ArrowLeft class="size-4" />
         </RouterLink>
@@ -244,8 +358,8 @@ function handlePreviewSelect(payload: { sectionId?: string; itemId?: string; chi
           type="button"
           variant="secondary"
           size="sm"
-          class="min-h-8 px-2.5 lg:hidden"
-          aria-label="打开试卷大纲"
+          class="min-h-9 px-3 text-[13px] lg:hidden"
+          aria-label="打开试卷目录"
           @click="outlineSheetOpen = true"
         >
           <ListTree class="size-4" />
@@ -256,80 +370,45 @@ function handlePreviewSelect(payload: { sectionId?: string; itemId?: string; chi
           id="exam-title"
           :model-value="editor.doc.value.title"
           :invalid="!editor.doc.value.title.trim()"
-          class="h-8 min-w-44 flex-1 text-[14px] font-semibold sm:max-w-sm lg:max-w-md"
-          placeholder="请在此处输入试卷名称"
+          class="h-9 min-w-48 flex-1 text-[15px] font-semibold sm:max-w-sm lg:max-w-md"
+          placeholder="请输入试卷名称，例如：2026年春季期末考试卷"
           aria-label="试卷名称"
           @update:model-value="(v) => editor.setTitle(String(v))"
         />
 
-        <div class="hidden items-center gap-1.5 text-[12px] text-ink-muted md:flex">
-          <Badge variant="outline" class="font-mono tabular-nums">
-            {{ editor.stats.value.sectionCount }} 大题
+        <!-- Score & Question Count Summary -->
+        <div class="hidden items-center gap-1.5 text-[13px] md:flex">
+          <Badge variant="outline" class="h-7 px-2.5 font-mono text-[12px] tabular-nums">
+            共 {{ editor.stats.value.questionCount }} 题
           </Badge>
-          <Badge variant="outline" class="font-mono tabular-nums">
-            {{ editor.stats.value.questionCount }} 题
-          </Badge>
-          <Badge variant="outline" class="font-mono tabular-nums">
-            {{ formatScore(editor.stats.value.totalScore) || '0' }} 分
+          <Badge
+            :variant="scoreSummary.tone"
+            class="h-7 px-2.5 text-[12px] tabular-nums"
+            :title="scoreSummary.hint"
+          >
+            <Check v-if="scoreSummary.tone === 'accent'" class="mr-1 size-3.5" />
+            <span>{{ scoreSummary.text }}</span>
+            <span
+              v-if="scoreSummary.tone !== 'accent' && editor.stats.value.totalScore > 0"
+              class="ml-1 text-[11px] opacity-80"
+            >
+              ({{ scoreSummary.hint }})
+            </span>
           </Badge>
         </div>
 
-        <Popover v-model:open="issuesPopoverOpen">
-          <PopoverTrigger as-child>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              class="min-h-8 gap-1.5 px-2 text-[12px]"
-              :class="
-                editor.errorIssues.value.length > 0
-                  ? 'text-danger hover:text-danger'
-                  : editor.warningIssues.value.length > 0
-                    ? 'text-accent-alt hover:text-accent-alt'
-                    : 'text-accent hover:text-accent'
-              "
-            >
-              <AlertTriangle
-                v-if="editor.errorIssues.value.length > 0 || editor.warningIssues.value.length > 0"
-                class="size-3.5"
-              />
-              <CheckCircle2 v-else class="size-3.5" />
-              <span v-if="editor.errorIssues.value.length > 0">
-                {{ editor.errorIssues.value.length }} 处错误
-              </span>
-              <span v-else-if="editor.warningIssues.value.length > 0">
-                {{ editor.warningIssues.value.length }} 项提示
-              </span>
-              <span v-else>符合模板规范</span>
-            </Button>
-          </PopoverTrigger>
-          <PopoverContent align="start" class="w-80 space-y-2 p-3">
-            <p class="text-[12px] font-semibold text-ink">模板规范检查明细</p>
-            <div v-if="editor.issues.value.length === 0" class="text-[12px] text-ink-muted">
-              当前试卷结构、题组材料与标签均符合模板规范，可直接导出 Word 文档。
-            </div>
-            <ul v-else class="max-h-60 space-y-1 overflow-y-auto">
-              <li v-for="(issue, idx) in editor.issues.value" :key="`${issue.code}-${idx}`">
-                <button
-                  type="button"
-                  class="flex w-full items-start gap-1.5 rounded-[8px] px-2 py-1.5 text-left text-[12px] transition-colors hover:bg-surface"
-                  @click="handleIssueClick(issue)"
-                >
-                  <span
-                    class="mt-0.5 shrink-0 font-semibold"
-                    :class="issue.severity === 'error' ? 'text-danger' : 'text-accent-alt'"
-                  >
-                    {{ issue.severity === 'error' ? '[错误]' : '[提示]' }}
-                  </span>
-                  <span class="text-ink">{{ issue.message }}</span>
-                </button>
-              </li>
-            </ul>
-          </PopoverContent>
-        </Popover>
+        <!-- Auto-save Status -->
+        <span
+          v-if="formattedSavedTime"
+          class="hidden items-center gap-1 text-[12px] text-ink-muted xl:inline-flex"
+          title="您的修改已自动保存在当前浏览器中，关闭页面也不会丢失"
+        >
+          <CheckCircle2 class="size-3.5 text-accent" />
+          已自动保存 {{ formattedSavedTime }}
+        </span>
       </div>
 
-      <div class="flex shrink-0 flex-wrap items-center gap-1.5">
+      <div class="flex shrink-0 flex-wrap items-center gap-2">
         <Tabs
           :model-value="mobileTab"
           class="xl:hidden"
@@ -349,6 +428,7 @@ function handlePreviewSelect(payload: { sectionId?: string; itemId?: string; chi
           type="button"
           variant="ghost"
           size="sm"
+          class="min-h-9 px-2.5 text-[13px]"
           :disabled="!editor.canUndo.value"
           @click="handleUndo"
         >
@@ -356,16 +436,28 @@ function handlePreviewSelect(payload: { sectionId?: string; itemId?: string; chi
           <span class="hidden sm:inline">撤销</span>
         </Button>
 
-        <Button type="button" variant="secondary" size="sm" @click="importDialogOpen = true">
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          class="min-h-9 px-3 text-[13px]"
+          @click="importDialogOpen = true"
+        >
           <Upload class="size-4" />
-          导入
+          导入旧卷
         </Button>
 
-        <Popover v-model:open="advancedPopoverOpen">
-          <PopoverTrigger as-child>
-            <Button type="button" variant="secondary" size="sm">
-              <SlidersHorizontal class="size-4" />
-              <span>高级设置</span>
+        <DropdownMenu>
+          <DropdownMenuTrigger as-child>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              class="min-h-9 px-2.5 text-[13px]"
+              aria-label="更多操作"
+            >
+              <MoreHorizontal class="size-4" />
+              <span class="hidden sm:inline">更多</span>
               <Badge
                 v-if="editor.enabledAdvancedFieldCount.value > 0"
                 variant="accent"
@@ -374,96 +466,39 @@ function handlePreviewSelect(payload: { sectionId?: string; itemId?: string; chi
                 {{ editor.enabledAdvancedFieldCount.value }}
               </Badge>
             </Button>
-          </PopoverTrigger>
-          <PopoverContent align="end" class="w-80 space-y-3 p-3.5">
-            <div class="flex items-center justify-between gap-2">
-              <p class="text-[13px] font-semibold text-ink">高级设置</p>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                class="min-h-6 px-2 text-[11px] text-ink-muted"
-                @click="
-                  editor.setAllAdvancedFields(
-                    editor.enabledAdvancedFieldCount.value < ADVANCED_FIELD_ITEMS.length,
-                  )
-                "
-              >
-                {{
-                  editor.enabledAdvancedFieldCount.value < ADVANCED_FIELD_ITEMS.length
-                    ? '全部开启'
-                    : '全部关闭'
-                }}
-              </Button>
-            </div>
-            <p class="text-[12px] text-ink-muted">
-              开启后将在题目编辑区显示对应标签输入项，关闭不会清除已填内容。
-            </p>
-            <div class="space-y-2">
-              <div
-                v-for="item in ADVANCED_FIELD_ITEMS"
-                :key="item.key"
-                class="flex items-center justify-between gap-3 rounded-control border border-line bg-surface px-3 py-2"
-              >
-                <label :for="item.id" class="min-w-0 flex-1 cursor-pointer">
-                  <span class="block text-[12px] font-medium text-ink">{{ item.label }}</span>
-                  <span class="block text-[11px] text-ink-muted">{{ item.description }}</span>
-                </label>
-                <Switch
-                  :id="item.id"
-                  :model-value="editor.advancedFields.value[item.key]"
-                  @update:model-value="(val) => editor.setAdvancedField(item.key, Boolean(val))"
-                />
-              </div>
-            </div>
-          </PopoverContent>
-        </Popover>
-
-        <DropdownMenu>
-          <DropdownMenuTrigger as-child>
-            <Button type="button" variant="secondary" size="sm">
-              <Settings2 class="size-4" />
-              <span class="hidden sm:inline">模板</span>
-            </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" class="w-56">
-            <DropdownMenuLabel>快速初始化试卷</DropdownMenuLabel>
-            <DropdownMenuItem @select="handleLoadPreset('skeleton')">
-              <FileSpreadsheet class="size-4 text-ink-muted" />
-              <span>标准综合卷骨架</span>
+            <DropdownMenuLabel>按需功能</DropdownMenuLabel>
+            <DropdownMenuItem @select="advancedDialogOpen = true">
+              <SlidersHorizontal class="size-4 text-ink-muted" />
+              <span>录入答案与解析设置</span>
             </DropdownMenuItem>
-            <DropdownMenuItem @select="handleLoadPreset('sample')">
-              <Sparkles class="size-4 text-ink-muted" />
-              <span>载入完整示例</span>
-            </DropdownMenuItem>
-            <DropdownMenuItem @select="handleLoadPreset('empty')">
-              <RotateCcw class="size-4 text-ink-muted" />
-              <span>新建空白卷</span>
+            <DropdownMenuItem class="hidden xl:flex" @select="showPreview = !showPreview">
+              <EyeOff v-if="showPreview" class="size-4 text-ink-muted" />
+              <Eye v-else class="size-4 text-ink-muted" />
+              <span>{{ showPreview ? '隐藏右侧预览' : '显示右侧预览' }}</span>
             </DropdownMenuItem>
 
             <DropdownMenuSeparator />
+            <DropdownMenuLabel>试卷管理</DropdownMenuLabel>
+            <DropdownMenuItem @select="requestLoadPreset('empty')">
+              <RotateCcw class="size-4 text-ink-muted" />
+              <span>新建空白试卷</span>
+            </DropdownMenuItem>
+            <DropdownMenuItem @select="requestLoadPreset('sample')">
+              <Sparkles class="size-4 text-ink-muted" />
+              <span>查看示例试卷</span>
+            </DropdownMenuItem>
             <DropdownMenuItem @select="handleExportJson">
               <FileCode2 class="size-4 text-ink-muted" />
-              <span>导出 JSON 备份</span>
+              <span>保存试卷备份文件</span>
             </DropdownMenuItem>
             <DropdownMenuItem @select="specDialogOpen = true">
               <Info class="size-4 text-ink-muted" />
-              <span>模板规范说明</span>
+              <span>排版格式说明</span>
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
-
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          class="hidden xl:inline-flex"
-          @click="showPreview = !showPreview"
-        >
-          <EyeOff v-if="showPreview" class="size-4" />
-          <Eye v-else class="size-4" />
-          {{ showPreview ? '隐藏预览' : '显示预览' }}
-        </Button>
 
         <ThemeSwitcher v-if="hasThemeProvider" label="切换外观主题" :labels="themeLabels">
           <template #icon="{ theme }">
@@ -477,23 +512,23 @@ function handlePreviewSelect(payload: { sectionId?: string; itemId?: string; chi
           type="button"
           variant="primary"
           size="sm"
-          :disabled="exporting || editor.errorIssues.value.length > 0"
+          class="min-h-9 px-3.5 text-[13px] font-medium"
           :loading="exporting"
-          @click="handleExportDocx"
+          @click="openExportDialog"
         >
           <Download class="size-4" />
-          导出 .docx
+          下载 Word 试卷
         </Button>
       </div>
     </header>
 
     <!-- 3-Zone Responsive Authoring Workbench -->
     <div
-      class="grid min-h-0 flex-1 gap-3 p-3 lg:grid-cols-[16rem_minmax(0,1fr)]"
+      class="grid min-h-0 flex-1 gap-3 p-3 lg:grid-cols-[17.5rem_minmax(0,1fr)]"
       :class="
         showPreview
-          ? 'xl:grid-cols-[16.5rem_minmax(0,1.2fr)_minmax(24rem,0.9fr)] 2xl:grid-cols-[18rem_minmax(0,1.25fr)_minmax(28rem,0.95fr)]'
-          : 'xl:grid-cols-[17.5rem_minmax(0,1fr)]'
+          ? 'xl:grid-cols-[17.5rem_minmax(0,1.2fr)_minmax(24rem,0.9fr)] 2xl:grid-cols-[19rem_minmax(0,1.25fr)_minmax(28rem,0.95fr)]'
+          : 'xl:grid-cols-[18.5rem_minmax(0,1fr)]'
       "
     >
       <!-- Zone 1: Desktop Outline Sidebar -->
@@ -531,10 +566,10 @@ function handlePreviewSelect(payload: { sectionId?: string; itemId?: string; chi
 
     <!-- Mobile Outline Drawer -->
     <Sheet v-model:open="outlineSheetOpen">
-      <SheetContent side="left" class="flex w-[min(21rem,90vw)] flex-col gap-3 p-4">
+      <SheetContent side="left" class="flex w-[min(22rem,90vw)] flex-col gap-3 p-4">
         <SheetHeader>
-          <SheetTitle>试卷大纲目录</SheetTitle>
-          <SheetDescription>选择大题或题目快速切换编辑位置</SheetDescription>
+          <SheetTitle>试卷目录</SheetTitle>
+          <SheetDescription>点击大题或题目，快速切换编辑位置</SheetDescription>
         </SheetHeader>
         <ExamOutlineSidebar @item-selected="outlineSheetOpen = false" />
       </SheetContent>
@@ -543,29 +578,261 @@ function handlePreviewSelect(payload: { sectionId?: string; itemId?: string; chi
     <!-- Import Dialog -->
     <ExamImportDialog v-model:open="importDialogOpen" @apply="handleImportApply" />
 
+    <!-- Smart Export Word Dialog -->
+    <Dialog v-model:open="exportDialogOpen">
+      <DialogContent class="w-[min(36rem,calc(100vw-2rem))] space-y-4">
+        <div class="space-y-1 pr-6">
+          <DialogTitle>下载 Word 试卷（.docx）</DialogTitle>
+          <DialogDescription>
+            自动排版为 A4 标准宋体格式，下载后可直接用 Word 或 WPS 打开打印。
+          </DialogDescription>
+        </div>
+
+        <!-- Issues Section if any -->
+        <Alert v-if="editor.errorIssues.value.length > 0" variant="danger" class="bg-surface">
+          <AlertTitle>还有 {{ editor.errorIssues.value.length }} 处未填写完成</AlertTitle>
+          <AlertDescription class="mt-2 space-y-2">
+            <ul class="max-h-36 space-y-1 overflow-y-auto text-[13px]">
+              <li
+                v-for="(issue, idx) in editor.errorIssues.value.slice(0, 6)"
+                :key="`${issue.code}-${idx}`"
+                class="flex items-center justify-between gap-2 rounded-[6px] bg-raised px-2.5 py-1.5"
+              >
+                <span class="min-w-0 flex-1 text-ink">{{ issue.message }}</span>
+                <Button
+                  v-if="issue.sectionId"
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  class="min-h-7 shrink-0 px-2.5 text-[12px]"
+                  @click="handleIssueClick(issue)"
+                >
+                  去填写
+                </Button>
+              </li>
+            </ul>
+            <p
+              v-if="editor.errorIssues.value.length > 6"
+              class="text-[12px] text-ink-muted"
+            >
+              另有 {{ editor.errorIssues.value.length - 6 }} 处未填项…
+            </p>
+            <div
+              class="flex items-center justify-between gap-3 rounded-control border border-line bg-raised px-3 py-2"
+            >
+              <label for="skip-empty-switch" class="cursor-pointer text-[13px] text-ink">
+                <span class="font-medium">自动跳过空白题目并继续下载</span>
+                <span class="block text-[12px] text-ink-muted">
+                  开启后将只导出已填写题干的 {{ exportPreviewStats.questionCount }} 道题目
+                </span>
+              </label>
+              <Switch
+                id="skip-empty-switch"
+                :model-value="skipEmptyOnExport"
+                @update:model-value="(val) => (skipEmptyOnExport = Boolean(val))"
+              />
+            </div>
+          </AlertDescription>
+        </Alert>
+
+        <!-- Version Selection -->
+        <div class="space-y-2">
+          <p class="text-[13px] font-medium text-ink">选择下载内容</p>
+          <div class="grid gap-2">
+            <button
+              type="button"
+              class="flex items-start gap-3 rounded-control border px-3.5 py-3 text-left transition-colors"
+              :class="
+                exportVariant === 'student'
+                  ? 'border-ink bg-control'
+                  : 'border-line bg-surface hover:bg-control/50'
+              "
+              @click="exportVariant = 'student'"
+            >
+              <FileText class="mt-0.5 size-4 shrink-0 text-ink" />
+              <div class="min-w-0 flex-1">
+                <p class="text-[14px] font-medium text-ink">学生考试卷（不含答案与解析）</p>
+                <p class="text-[12px] text-ink-muted">
+                  只包含试卷标题、大题与题目内容，适合直接打印发给学生考试
+                </p>
+              </div>
+            </button>
+
+            <button
+              v-if="editor.hasAnyAnswerOrAnalysis.value"
+              type="button"
+              class="flex items-start gap-3 rounded-control border px-3.5 py-3 text-left transition-colors"
+              :class="
+                exportVariant === 'teacher'
+                  ? 'border-ink bg-control'
+                  : 'border-line bg-surface hover:bg-control/50'
+              "
+              @click="exportVariant = 'teacher'"
+            >
+              <CheckCircle2 class="mt-0.5 size-4 shrink-0 text-accent" />
+              <div class="min-w-0 flex-1">
+                <p class="text-[14px] font-medium text-ink">教师参考卷（含已填的答案与解析）</p>
+                <p class="text-[12px] text-ink-muted">
+                  保留您录入的参考答案、解析与步骤，适合阅卷和教务处归档
+                </p>
+              </div>
+            </button>
+
+            <button
+              v-if="editor.hasAnyAnswerOrAnalysis.value"
+              type="button"
+              class="flex items-start gap-3 rounded-control border px-3.5 py-3 text-left transition-colors"
+              :class="
+                exportVariant === 'both'
+                  ? 'border-ink bg-control'
+                  : 'border-line bg-surface hover:bg-control/50'
+              "
+              @click="exportVariant = 'both'"
+            >
+              <Download class="mt-0.5 size-4 shrink-0 text-accent" />
+              <div class="min-w-0 flex-1">
+                <p class="text-[14px] font-medium text-ink">同时下载两份（学生卷 + 参考答案卷）</p>
+                <p class="text-[12px] text-ink-muted">
+                  一次生成两份独立的 Word 文档，省去手动删答案的麻烦
+                </p>
+              </div>
+            </button>
+          </div>
+        </div>
+
+        <!-- Summary bar -->
+        <div
+          class="flex flex-wrap items-center justify-between gap-2 rounded-control border border-line bg-surface px-3 py-2 text-[12px] text-ink-muted"
+        >
+          <span class="truncate">
+            文件名称：<strong class="text-ink">{{ sanitizeFilename(editor.doc.value.title) }}.docx</strong>
+          </span>
+          <span class="shrink-0 font-mono tabular-nums">
+            {{ exportPreviewStats.sectionCount }} 大题 · {{ exportPreviewStats.questionCount }} 题 ·
+            {{ formatScore(exportPreviewStats.totalScore) || '0' }} 分
+          </span>
+        </div>
+
+        <div class="flex flex-wrap items-center justify-end gap-2 pt-1">
+          <DialogClose as-child>
+            <Button type="button" variant="ghost" size="sm" class="min-h-9 px-3 text-[13px]">
+              取消
+            </Button>
+          </DialogClose>
+          <Button
+            type="button"
+            variant="primary"
+            size="sm"
+            class="min-h-9 px-4 text-[13px]"
+            :disabled="!canDownloadWithCurrentOptions || exporting"
+            :loading="exporting"
+            @click="handleConfirmExportDocx"
+          >
+            <Download class="size-4" />
+            立即下载 Word
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+
+    <!-- Confirm Preset Replacement Dialog -->
+    <AlertDialog
+      :open="pendingPresetConfirm !== null"
+      @update:open="(val) => !val && (pendingPresetConfirm = null)"
+    >
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>
+            {{ pendingPresetConfirm === 'empty' ? '确定新建空白试卷吗？' : '确定切换为示例试卷吗？' }}
+          </AlertDialogTitle>
+          <AlertDialogDescription>
+            此操作会替换当前编辑中的试卷内容（如果不小心点错，之后仍可点击顶部“撤销”按钮恢复）。
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>先不换</AlertDialogCancel>
+          <AlertDialogAction @click="confirmLoadPreset">
+            {{ pendingPresetConfirm === 'empty' ? '确定新建空白卷' : '确定查看示例' }}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+
+    <!-- Optional Answer & Taxonomy Fields Dialog -->
+    <Dialog v-model:open="advancedDialogOpen">
+      <DialogContent class="w-[min(32rem,calc(100vw-2rem))] space-y-4">
+        <div class="space-y-1 pr-6">
+          <DialogTitle>额外录入项（按需开启）</DialogTitle>
+          <DialogDescription>
+            默认只需录入题目本身。如需同时录入参考答案、解析或难度，打开对应开关即可；关闭不会删除已填内容。
+          </DialogDescription>
+        </div>
+        <div class="space-y-2">
+          <div
+            v-for="item in ADVANCED_FIELD_ITEMS"
+            :key="item.key"
+            class="flex items-center justify-between gap-3 rounded-control border border-line bg-surface px-3.5 py-2.5"
+          >
+            <label :for="item.id" class="min-w-0 flex-1 cursor-pointer">
+              <span class="block text-[14px] font-medium text-ink">{{ item.label }}</span>
+              <span class="block text-[12px] text-ink-muted">{{ item.description }}</span>
+            </label>
+            <Switch
+              :id="item.id"
+              :model-value="editor.advancedFields.value[item.key]"
+              @update:model-value="(val) => editor.setAdvancedField(item.key, Boolean(val))"
+            />
+          </div>
+        </div>
+        <div class="flex items-center justify-between pt-1">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            class="text-[12px] text-ink-muted"
+            @click="
+              editor.setAllAdvancedFields(
+                editor.enabledAdvancedFieldCount.value < ADVANCED_FIELD_ITEMS.length,
+              )
+            "
+          >
+            {{
+              editor.enabledAdvancedFieldCount.value < ADVANCED_FIELD_ITEMS.length
+                ? '全部开启'
+                : '全部关闭'
+            }}
+          </Button>
+          <DialogClose as-child>
+            <Button type="button" variant="primary" size="sm">完成</Button>
+          </DialogClose>
+        </div>
+      </DialogContent>
+    </Dialog>
+
     <!-- Template Spec Dialog -->
     <Dialog v-model:open="specDialogOpen">
       <DialogContent class="w-[min(34rem,calc(100vw-2rem))] space-y-3">
         <div class="space-y-1 pr-6">
-          <DialogTitle>Word 试卷模板规范说明</DialogTitle>
+          <DialogTitle>Word 排版格式说明</DialogTitle>
           <DialogDescription>
-            导出的 .docx 文档严格对齐模板文件的页面尺寸、字号字体与题型解析规则。
+            系统会自动按标准大学试卷格式排版，无需您在 Word 中手动调字体和行距。
           </DialogDescription>
         </div>
-        <ul class="list-disc space-y-1.5 pl-5 text-[13px] leading-relaxed text-ink-muted">
+        <ul class="list-disc space-y-2 pl-5 text-[13px] leading-relaxed text-ink-muted">
           <li>
-            页面设置：A4 竖向，宋体（标题三号加粗居中、大题小四加粗、正文五号）+ Times New
+            页面与字体：A4 竖向，宋体（标题三号加粗居中、大题小四加粗、正文五号）+ Times New
             Roman，1.5 倍行距。
           </li>
           <li>
-            连续题号：全卷小题号从 1 起连续递增；子母题只占 1 个母题号，子题以（1）（2）编号。
+            自动连续题号：全卷小题从 1 起自动顺延，增删或调换顺序时题号自动更新，不会错号。
           </li>
-          <li>子母题标签：仅支持设置整体【难度】【知识点】，子题解析后的【步骤N】紧跟各自子题。</li>
           <li>
-            题组材料：题组必须填写非空“题组题干内容”，以（一）/ 第一节 / A
-            分隔，小题不支持【难度】【知识点】。
+            含多问大题（如第(1)(2)问）：整题占 1 个题号，下方自动生成（1）（2）小问编号。
           </li>
-          <li>空白省略：未填写的选项、难度、知识点、答案、解析或步骤在导出时会自动省略。</li>
+          <li>
+            材料/案例题：一段共享材料下可挂多道小题，支持以（一）/ 第一节 / A 分隔。
+          </li>
+          <li>空白自动省略：未填写的选项、答案、解析等内容导出时会自动隐藏，不留空行。</li>
         </ul>
         <div class="flex justify-end pt-1">
           <DialogClose as-child>

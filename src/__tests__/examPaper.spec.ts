@@ -16,6 +16,7 @@ import {
   computePaperStats,
   formatGroupDelimiter,
   normalizeKnowledgePoints,
+  prepareExamDocumentForExport,
   renderExamPlainText,
   splitEmbeddedOptions,
   toChineseNumeral,
@@ -270,6 +271,25 @@ describe('exam-paper rendering & validation', () => {
 
     expect(splitEmbeddedOptions('这是一道没有选项的填空题________。')).toBeNull()
   })
+
+  it('prepares student-only and skip-empty export documents cleanly', () => {
+    const sample = createSampleExamDocument()
+    const firstSec = sample.sections[0]
+    firstSec?.items.push(createStandardQuestion({ stem: '   ', answer: 'C' }))
+
+    const studentOnly = prepareExamDocumentForExport(sample, {
+      includeAnswers: false,
+      skipEmptyQuestions: true,
+    })
+    const plain = renderExamPlainText(studentOnly)
+    expect(plain).not.toContain('【答案】')
+    expect(plain).not.toContain('【解析】')
+    expect(plain).not.toContain('【难度】')
+    expect(plain).not.toContain('【知识点】')
+    expect(computePaperStats(studentOnly).questionCount).toBe(
+      computePaperStats(createSampleExamDocument()).questionCount,
+    )
+  })
 })
 
 describe('exam-paper docx builder & parser round-trip', () => {
@@ -386,75 +406,54 @@ describe('ExamPaperView UX', () => {
     try {
       expect(wrapper.classes()).toContain('lg:h-[100dvh]')
       expect(wrapper.find('a[href="/"]').exists()).toBe(true)
-      expect((wrapper.get('#exam-title').element as HTMLInputElement).value).toContain('2026年')
+      // First-time visit opens a clean blank paper at question 1 ready to type immediately
+      expect((wrapper.get('#exam-title').element as HTMLInputElement).value).toBe('未命名试卷')
       expect(wrapper.text()).toContain('排版实时预览')
+      expect(wrapper.text()).toContain('1 题')
 
-      // Update paper title and verify live preview updates
+      // Update paper title and question 1 stem, verify live preview updates
       await wrapper.get('#exam-title').setValue('单元测试专用试卷')
+      await wrapper.get('#focused-standard-stem').setValue('以下哪一项是正确的？（ ）')
       expect(wrapper.text()).toContain('单元测试专用试卷')
+      expect(wrapper.text()).toContain('以下哪一项是正确的？（ ）')
 
-      // Symbol bar is removed and 【答案】【难度】【知识点】【解析】 are hidden from the question area by default
+      // 【答案】【难度】【知识点】【解析】 are hidden from the question area by default, while quick symbol buttons are available
       const editorRegion = wrapper.get('[aria-label="试题聚焦编辑区"]')
       expect(editorRegion.text()).not.toContain('【答案】')
       expect(editorRegion.text()).not.toContain('【难度】')
       expect(editorRegion.text()).not.toContain('【知识点】')
       expect(editorRegion.text()).not.toContain('【解析】')
-      expect(wrapper.findAll('button').find((btn) => btn.text().trim() === '±')).toBeUndefined()
+      expect(wrapper.findAll('button').find((btn) => btn.text().trim() === '±')).toBeDefined()
       expect(
         editorRegion.findAll('button').find((btn) => btn.text().trim() === '较难'),
       ).toBeUndefined()
 
-      // Open 高级设置 and toggle 【难度】 & 【答案】 ON
-      const advancedBtn = wrapper.findAll('button').find((btn) => btn.text().includes('高级设置'))
-      expect(advancedBtn).toBeDefined()
-      await advancedBtn?.trigger('click')
-      await nextTick()
-
-      const diffSwitch = document.getElementById('advanced-field-difficulty') as HTMLElement | null
-      const ansSwitch = document.getElementById('advanced-field-answer') as HTMLElement | null
-      expect(diffSwitch).not.toBeNull()
-      expect(ansSwitch).not.toBeNull()
-      expect(diffSwitch?.getAttribute('aria-checked')).toBe('false')
-      expect(ansSwitch?.getAttribute('aria-checked')).toBe('false')
-
-      diffSwitch?.click()
-      ansSwitch?.click()
-      await nextTick()
-
-      const hardPill = editorRegion.findAll('button').find((btn) => btn.text().trim() === '较难')
-      expect(hardPill).toBeDefined()
-      await hardPill?.trigger('click')
-      expect(wrapper.text()).toContain('【难度】较难')
-
-      const answerBPill = editorRegion.findAll('button').find((btn) => btn.text().trim() === 'B')
-      expect(answerBPill).toBeDefined()
-      await answerBPill?.trigger('click')
-      expect(wrapper.text()).toContain('【答案】B')
-
-      // Toggle 【难度】 back OFF: hidden in question editor, non-destructive to data
-      diffSwitch?.click()
-      await nextTick()
-      expect(
-        editorRegion.findAll('button').find((btn) => btn.text().trim() === '较难'),
-      ).toBeUndefined()
-      expect(wrapper.text()).toContain('【难度】较难')
-
-      // Rapid-entry "+ 新增下一题 (Ctrl+Enter)" adds a new question and updates numbering
-      const addNextBtn = wrapper.findAll('button').find((btn) => btn.text().includes('新增下一题'))
+      // Rapid-entry "写下一题" adds question 2 and updates numbering
+      const addNextBtn = wrapper.findAll('button').find((btn) => btn.text().includes('写下一题'))
       expect(addNextBtn).toBeDefined()
       await addNextBtn?.trigger('click')
-      expect(wrapper.text()).toContain('10 题')
+      expect(wrapper.text()).toContain('2 题')
 
-      // Undo restores question count back to 9
+      // Undo restores question count back to 1
       const undoBtn = wrapper.findAll('button').find((btn) => btn.text().includes('撤销'))
       expect(undoBtn).toBeDefined()
       await undoBtn?.trigger('click')
-      expect(wrapper.text()).toContain('9 题')
+      expect(wrapper.text()).toContain('1 题')
 
-      // Export .docx downloads generated file
-      const exportBtn = wrapper.findAll('button').find((btn) => btn.text().includes('导出 .docx'))
+      // Open export dialog and download Word file (1 file since no answers entered)
+      const exportBtn = wrapper
+        .findAll('button')
+        .find((btn) => btn.text().includes('下载 Word 试卷'))
       expect(exportBtn).toBeDefined()
       await exportBtn?.trigger('click')
+      await nextTick()
+
+      const confirmDownloadBtn = Array.from(document.querySelectorAll('button')).find((btn) =>
+        btn.textContent?.includes('立即下载 Word'),
+      )
+      expect(confirmDownloadBtn).toBeDefined()
+      confirmDownloadBtn?.click()
+      await nextTick()
 
       expect(createObjectURLSpy).toHaveBeenCalledTimes(1)
       expect(clickSpy).toHaveBeenCalledTimes(1)

@@ -30,7 +30,7 @@ const emit = defineEmits<{
   apply: [doc: ExamDocument, mode: 'replace' | 'append']
 }>()
 
-const activeTab = ref<'text' | 'file' | 'json'>('text')
+const activeTab = ref<'file' | 'text' | 'json'>('file')
 const rawText = ref('')
 const rawJson = ref('')
 
@@ -59,21 +59,21 @@ const parsedJsonResult = computed(() => {
     const doc = parseExamJson(rawJson.value)
     return { doc, error: '' }
   } catch (err) {
-    return { doc: null, error: err instanceof Error ? err.message : 'JSON 解析失败。' }
+    return { doc: null, error: err instanceof Error ? err.message : '数据格式解析失败。' }
   }
 })
 
 const activeDoc = computed<ExamDocument | null>(() => {
-  if (activeTab.value === 'text') return parsedTextResult.value.doc
   if (activeTab.value === 'file') return parsedFileDoc.value
+  if (activeTab.value === 'text') return parsedTextResult.value.doc
   return parsedJsonResult.value.doc
 })
 
 const activeStats = computed(() => (activeDoc.value ? computePaperStats(activeDoc.value) : null))
 
 const activeError = computed(() => {
-  if (activeTab.value === 'text') return parsedTextResult.value.error
   if (activeTab.value === 'file') return fileError.value
+  if (activeTab.value === 'text') return parsedTextResult.value.error
   return parsedJsonResult.value.error
 })
 
@@ -153,9 +153,9 @@ onBeforeUnmount(() => clearTimeout(copyTimer))
   <Dialog v-model:open="open">
     <DialogContent class="flex max-h-[88dvh] w-[min(42rem,calc(100vw-2rem))] flex-col gap-4">
       <div class="space-y-1 pr-6">
-        <DialogTitle>导入试卷内容</DialogTitle>
+        <DialogTitle>导入已有试卷</DialogTitle>
         <DialogDescription>
-          支持从 PDF 试卷 (.pdf)、Word (.docx)、符合模板格式的文本或 JSON 结构化数据导入并编辑。
+          直接上传手头的 Word（.docx）或 PDF 试卷，系统会自动拆分大题和题目，方便您直接修改。
         </DialogDescription>
       </div>
 
@@ -164,32 +164,15 @@ onBeforeUnmount(() => clearTimeout(copyTimer))
         class="flex min-h-0 flex-1 flex-col gap-3"
         @update:model-value="
           (v) => {
-            if (v === 'text' || v === 'file' || v === 'json') activeTab = v
+            if (v === 'file' || v === 'text' || v === 'json') activeTab = v
           }
         "
       >
         <TabsList class="shrink-0 self-start">
-          <TabsTrigger value="text">文本解析</TabsTrigger>
-          <TabsTrigger value="file">上传文件</TabsTrigger>
-          <TabsTrigger value="json">JSON / AI 提示词</TabsTrigger>
+          <TabsTrigger value="file">上传 Word / PDF</TabsTrigger>
+          <TabsTrigger value="text">粘贴试卷文字</TabsTrigger>
+          <TabsTrigger value="json">AI 整理 / 备份恢复</TabsTrigger>
         </TabsList>
-
-        <TabsContent
-          value="text"
-          class="mt-0 flex min-h-0 flex-1 flex-col gap-2 data-[state=inactive]:hidden"
-        >
-          <Textarea
-            v-model="rawText"
-            :rows="10"
-            class="min-h-56 flex-1 resize-y font-mono text-[13px] leading-6"
-            placeholder="直接粘贴试卷文本，例如：&#10;2026年数学阶段测试&#10;一、选择题（每小题3分）&#10;1.题目内容&#10;A.选项A&#10;B.选项B&#10;【难度】容易&#10;【知识点】集合&#10;【答案】A&#10;【解析】解析说明"
-            spellcheck="false"
-          />
-          <p class="text-[12px] text-ink-muted">
-            自动识别大题（一、）、题组分隔符（（一）/ 第一节 / A）、连续题号（1. /
-            18.（本题10分））、子题（（1））及【难度】【知识点】【答案】【解析】【步骤N】标签。
-          </p>
-        </TabsContent>
 
         <TabsContent
           value="file"
@@ -204,30 +187,46 @@ onBeforeUnmount(() => clearTimeout(copyTimer))
           />
           <button
             type="button"
-            class="flex min-h-44 flex-col items-center justify-center gap-2.5 rounded-panel border border-dashed border-line bg-surface px-6 py-8 text-center transition-colors hover:border-ink hover:bg-control"
+            class="flex min-h-52 flex-col items-center justify-center gap-3 rounded-panel border-2 border-dashed border-line bg-surface px-6 py-8 text-center transition-colors hover:border-ink hover:bg-control"
             @click="fileInputRef?.click()"
             @dragover.prevent
             @drop.prevent="onDropFile"
           >
             <div
-              class="flex size-11 items-center justify-center rounded-full border border-line bg-raised text-ink"
+              class="flex size-12 items-center justify-center rounded-full border border-line bg-raised text-ink"
             >
               <Upload v-if="!fileLoading" class="size-5" />
               <FileUp v-else class="size-5 animate-pulse" />
             </div>
-            <p class="text-[14px] font-medium text-ink">
+            <p class="text-[15px] font-medium text-ink">
               {{
                 fileLoading
-                  ? '正在解析文件…'
+                  ? '正在识别试卷内容，请稍候…'
                   : fileName
-                    ? `已选择：${fileName}`
-                    : '点击或拖拽上传文件'
+                    ? `已选择文件：${fileName}`
+                    : '点击选择电脑中的文件，或把文件拖到这里'
               }}
             </p>
-            <p class="text-[12px] text-ink-muted">
-              支持 .pdf、.docx（含模板原文件）、.txt 或 .json，全程本地解析
+            <p class="text-[13px] text-ink-muted">
+              支持 Word（.docx）、PDF（.pdf）、纯文本（.txt）或之前保存的备份文件（.json），全部在本地处理
             </p>
           </button>
+        </TabsContent>
+
+        <TabsContent
+          value="text"
+          class="mt-0 flex min-h-0 flex-1 flex-col gap-2 data-[state=inactive]:hidden"
+        >
+          <Textarea
+            v-model="rawText"
+            :rows="10"
+            class="min-h-56 flex-1 resize-y font-mono text-[13px] leading-6"
+            placeholder="直接从文档里复制题目粘贴到这里，例如：&#10;2026年春季期末考试试卷&#10;一、单项选择题（每小题2分）&#10;1.题目内容&#10;A.选项A&#10;B.选项B"
+            spellcheck="false"
+          />
+          <p class="text-[12px] text-ink-muted">
+            自动识别大题标题（如“一、选择题”）、题号（如“1.”）、A/B/C/D 选项以及小问（（1））。
+          </p>
         </TabsContent>
 
         <TabsContent
@@ -235,64 +234,68 @@ onBeforeUnmount(() => clearTimeout(copyTimer))
           class="mt-0 flex min-h-0 flex-1 flex-col gap-2.5 data-[state=inactive]:hidden"
         >
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <span class="text-[12px] text-ink-muted">
-              可先复制 AI 整理提示词让大模型输出标准 JSON，再粘贴到下方导入：
+            <span class="text-[13px] text-ink-muted">
+              可把凌乱的题目交给 AI（如 DeepSeek、Kimi、豆包等）按提示词整理后粘贴到下方：
             </span>
             <Button type="button" variant="secondary" size="sm" @click="copyAiPrompt">
               <Check v-if="promptCopied" class="size-3.5 text-accent" />
               <ClipboardCopy v-else class="size-3.5" />
-              {{ promptCopied ? '已复制 AI 提示词' : '复制 AI 转换提示词' }}
+              {{ promptCopied ? '已复制提示词' : '复制 AI 整理提示词' }}
             </Button>
           </div>
           <Textarea
             v-model="rawJson"
             :rows="9"
             class="min-h-52 flex-1 resize-y font-mono text-[13px] leading-6"
-            placeholder='粘贴 JSON，例如 { "title": "试卷名称", "sections": [...] }'
+            placeholder='粘贴 AI 返回的整理结果，或之前导出的备份文件内容…'
             spellcheck="false"
           />
         </TabsContent>
       </Tabs>
 
       <Alert v-if="activeError" variant="danger" class="shrink-0 bg-surface">
-        <AlertTitle>解析失败</AlertTitle>
+        <AlertTitle>识别失败</AlertTitle>
         <AlertDescription>{{ activeError }}</AlertDescription>
       </Alert>
 
       <div
         v-else-if="activeDoc && activeStats"
-        class="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-control border border-line bg-surface px-3 py-2 text-[12px]"
+        class="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-control border border-line bg-surface px-3.5 py-2.5 text-[13px]"
       >
         <span class="truncate font-medium text-ink">
-          <Sparkles class="mr-1 inline size-3.5 text-accent" />
-          {{ activeDoc.title }}
+          <Sparkles class="mr-1.5 inline size-4 text-accent" />
+          已识别：{{ activeDoc.title }}
         </span>
         <div class="flex flex-wrap items-center gap-1.5">
           <Badge variant="outline">{{ activeStats.sectionCount }} 个大题</Badge>
           <Badge variant="outline">{{ activeStats.questionCount }} 道题</Badge>
           <Badge v-if="activeStats.groupCount" variant="outline">
-            {{ activeStats.groupCount }} 个题组
+            {{ activeStats.groupCount }} 个材料题
           </Badge>
         </div>
       </div>
 
       <div class="flex shrink-0 flex-wrap items-center justify-end gap-2 pt-1">
         <DialogClose as-child>
-          <Button type="button" variant="ghost" size="sm">取消</Button>
+          <Button type="button" variant="ghost" size="sm" class="min-h-9 px-3 text-[13px]">
+            取消
+          </Button>
         </DialogClose>
         <Button
           type="button"
           variant="secondary"
           size="sm"
+          class="min-h-9 px-3 text-[13px]"
           :disabled="!activeDoc || activeStats?.sectionCount === 0"
           @click="confirmApply('append')"
         >
-          追加大题到当前试卷
+          追加到当前试卷末尾
         </Button>
         <Button
           type="button"
           variant="primary"
           size="sm"
+          class="min-h-9 px-4 text-[13px]"
           :disabled="!activeDoc || activeStats?.sectionCount === 0"
           @click="confirmApply('replace')"
         >

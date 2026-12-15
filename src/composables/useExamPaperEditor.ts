@@ -82,8 +82,11 @@ export interface ExamPaperEditorContext {
   selectedGroupChildId: Ref<string | null>
   selectedSubQuestionIndex: Ref<number>
   focusStemTick: Ref<number>
+  hasSavedDraft: boolean
+  lastSavedAt: Ref<Date | null>
   advancedFields: Ref<AdvancedFieldVisibility>
   enabledAdvancedFieldCount: ComputedRef<number>
+  hasAnyAnswerOrAnalysis: ComputedRef<boolean>
 
   canUndo: ComputedRef<boolean>
   numbering: ComputedRef<PaperNumbering>
@@ -217,8 +220,11 @@ function cloneItemWithFreshIds(item: SectionItem): SectionItem {
 }
 
 export function createExamPaperEditor(): ExamPaperEditorContext {
-  const initialDoc = loadDraftDocument() ?? createSampleExamDocument()
+  const savedDraft = loadDraftDocument()
+  const hasSavedDraft = savedDraft !== null
+  const initialDoc = savedDraft ?? createEmptyExamDocument()
   const doc = ref<ExamDocument>(initialDoc)
+  const lastSavedAt = ref<Date | null>(hasSavedDraft ? new Date() : null)
 
   const firstSection = initialDoc.sections[0] ?? null
   const firstItem = firstSection?.items[0] ?? null
@@ -241,6 +247,47 @@ export function createExamPaperEditor(): ExamPaperEditorContext {
     () => Object.values(advancedFields.value).filter(Boolean).length,
   )
 
+  const hasAnyAnswerOrAnalysis = computed(() => {
+    for (const section of doc.value.sections) {
+      for (const item of section.items) {
+        if (item.kind === 'standard') {
+          if (
+            item.answer.trim() ||
+            item.analysis.trim() ||
+            item.steps.some((s) => s.trim().length > 0) ||
+            item.difficulty ||
+            item.knowledgePoints.trim()
+          ) {
+            return true
+          }
+        } else if (item.kind === 'compound') {
+          if (
+            item.difficulty ||
+            item.knowledgePoints.trim() ||
+            item.subQuestions.some(
+              (sub) =>
+                sub.answer.trim() ||
+                sub.analysis.trim() ||
+                sub.steps.some((s) => s.trim().length > 0),
+            )
+          ) {
+            return true
+          }
+        } else if (item.kind === 'group') {
+          if (
+            item.questions.some(
+              (q) =>
+                q.answer.trim() || q.analysis.trim() || q.steps.some((s) => s.trim().length > 0),
+            )
+          ) {
+            return true
+          }
+        }
+      }
+    }
+    return false
+  })
+
   function setAdvancedField(key: AdvancedFieldKey, visible: boolean) {
     advancedFields.value[key] = visible
   }
@@ -262,6 +309,7 @@ export function createExamPaperEditor(): ExamPaperEditorContext {
       clearTimeout(saveTimer)
       saveTimer = setTimeout(() => {
         saveDraftDocument(nextDoc)
+        lastSavedAt.value = new Date()
       }, 300)
     },
     { deep: true },
@@ -924,8 +972,11 @@ export function createExamPaperEditor(): ExamPaperEditorContext {
     selectedGroupChildId,
     selectedSubQuestionIndex,
     focusStemTick,
+    hasSavedDraft,
+    lastSavedAt,
     advancedFields,
     enabledAdvancedFieldCount,
+    hasAnyAnswerOrAnalysis,
     canUndo,
     numbering,
     stats,

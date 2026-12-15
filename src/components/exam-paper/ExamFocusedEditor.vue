@@ -5,19 +5,37 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUp,
+  ChevronDown,
   Copy,
   FolderPlus,
   Layers,
   ListPlus,
+  MoreHorizontal,
   Plus,
-  Sparkles,
   Trash2,
   Wand2,
 } from 'lucide-vue-next'
 
 import ExamKnowledgeInput from './ExamKnowledgeInput.vue'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
@@ -30,6 +48,7 @@ import {
 } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import { useExamPaperContext, type OptionContainer } from '@/composables/useExamPaperEditor'
+import { SECTION_PRESETS, type SectionPreset } from '@/lib/exam-paper/presets'
 import {
   formatGroupDelimiter,
   splitEmbeddedOptions,
@@ -45,8 +64,36 @@ import {
 
 const editor = useExamPaperContext()
 
-const batchPopoverOpen = ref(false)
-const customBatchCount = ref<string | number>(5)
+const pendingDeleteItem = ref<{
+  sectionId: string
+  itemId: string
+  label: string
+} | null>(null)
+
+const PRIMARY_SYMBOLS: Array<{ label: string; text: string; title: string }> = [
+  { label: '（ ）', text: '（ ）', title: '插入选择题括号' },
+  { label: '____', text: '________', title: '插入填空下划线' },
+  { label: '×', text: '×', title: '乘号' },
+  { label: '÷', text: '÷', title: '除号' },
+  { label: '±', text: '±', title: '正负号' },
+]
+
+const MORE_SYMBOLS: Array<{ label: string; text: string; title: string }> = [
+  { label: '≤', text: '≤', title: '小于等于' },
+  { label: '≥', text: '≥', title: '大于等于' },
+  { label: '≠', text: '≠', title: '不等于' },
+  { label: '≈', text: '≈', title: '约等于' },
+  { label: '°', text: '°', title: '度数' },
+  { label: '²', text: '²', title: '平方' },
+  { label: '³', text: '³', title: '立方' },
+  { label: 'α', text: 'α', title: '希腊字母 α' },
+  { label: 'β', text: 'β', title: '希腊字母 β' },
+  { label: 'π', text: 'π', title: '圆周率 π' },
+  { label: '√', text: '√', title: '根号' },
+  { label: '∞', text: '∞', title: '无穷大' },
+]
+
+const moreSymbolsOpen = ref(false)
 
 const standardStemRef = ref<unknown>(null)
 const compoundMotherStemRef = ref<unknown>(null)
@@ -67,6 +114,20 @@ const isMultiChoiceSection = computed(() => {
   const title = editor.activeSection.value?.title ?? ''
   return /多选|多项/.test(title)
 })
+
+const isTrueFalseSection = computed(() => {
+  const title = editor.activeSection.value?.title ?? ''
+  return /判断/.test(title)
+})
+
+const isChoiceSection = computed(() => {
+  const title = editor.activeSection.value?.title ?? ''
+  return /选择/.test(title)
+})
+
+function handleSwitchNextSection(preset: SectionPreset) {
+  editor.addSectionFromPreset(preset)
+}
 
 const activeCompoundSub = computed(() => {
   const item = editor.activeItem.value
@@ -171,11 +232,40 @@ function parsePositiveScore(raw: string | number): number | undefined {
   return Number.isFinite(num) && num > 0 ? num : undefined
 }
 
-function handleBatchAdd(count: number) {
-  const sec = editor.activeSection.value
-  if (!sec) return
-  editor.batchAddStandardQuestions(sec.id, count)
-  batchPopoverOpen.value = false
+function insertSymbolIntoText(
+  currentValue: string,
+  symbol: string,
+  refTarget: unknown,
+  applyValue: (next: string) => void,
+) {
+  const el = resolveTextareaElement(refTarget)
+  if (!el) {
+    applyValue(currentValue + symbol)
+    return
+  }
+  const start = el.selectionStart ?? currentValue.length
+  const end = el.selectionEnd ?? currentValue.length
+  const next = currentValue.slice(0, start) + symbol + currentValue.slice(end)
+  applyValue(next)
+  void nextTick(() => {
+    el.focus()
+    const cursorPos = start + symbol.length
+    el.setSelectionRange(cursorPos, cursorPos)
+  })
+}
+
+function requestRemoveActiveItem(sectionId: string, itemId: string, hasContent: boolean, label: string) {
+  if (!hasContent) {
+    editor.removeItem(sectionId, itemId)
+    return
+  }
+  pendingDeleteItem.value = { sectionId, itemId, label }
+}
+
+function confirmRemoveActiveItem() {
+  if (!pendingDeleteItem.value) return
+  editor.removeItem(pendingDeleteItem.value.sectionId, pendingDeleteItem.value.itemId)
+  pendingDeleteItem.value = null
 }
 
 function applySplitOptions(
@@ -287,82 +377,32 @@ const GROUP_DELIMITER_OPTIONS: Array<{ value: GroupDelimiterStyle; label: string
         </div>
       </div>
 
-      <div class="flex shrink-0 flex-wrap items-center gap-1">
-        <Button
-          type="button"
-          variant="secondary"
-          size="sm"
-          class="min-h-7 px-2 text-[12px]"
-          @click="editor.addItem(editor.activeSection.value.id, 'standard')"
-        >
-          <Plus class="size-3.5" />
-          普通题
-        </Button>
-        <Button
-          type="button"
-          variant="secondary"
-          size="sm"
-          class="min-h-7 px-2 text-[12px]"
-          @click="editor.addItem(editor.activeSection.value.id, 'compound')"
-        >
-          <Layers class="size-3.5" />
-          子母题
-        </Button>
-        <Button
-          type="button"
-          variant="secondary"
-          size="sm"
-          class="min-h-7 px-2 text-[12px]"
-          @click="editor.addItem(editor.activeSection.value.id, 'group')"
-        >
-          <FolderPlus class="size-3.5" />
-          题组
-        </Button>
-
-        <Popover v-model:open="batchPopoverOpen">
-          <PopoverTrigger as-child>
-            <Button type="button" variant="ghost" size="sm" class="min-h-7 px-2 text-[12px]">
-              批量加题
+      <div class="flex shrink-0 items-center gap-1.5">
+        <DropdownMenu>
+          <DropdownMenuTrigger as-child>
+            <Button type="button" variant="ghost" size="sm" class="min-h-8 px-2.5 text-[12px] text-ink-muted">
+              <Plus class="size-3.5" />
+              <span>特殊题型</span>
+              <ChevronDown class="size-3.5" />
             </Button>
-          </PopoverTrigger>
-          <PopoverContent align="end" class="w-60 space-y-2.5 p-3">
-            <p class="text-[12px] font-medium text-ink">
-              向“{{ editor.activeSection.value.title }}”批量追加空题
-            </p>
-            <div class="flex flex-wrap gap-1.5">
-              <Button
-                v-for="n in [3, 5, 10]"
-                :key="n"
-                type="button"
-                variant="secondary"
-                size="sm"
-                class="min-h-7 px-2.5 font-mono text-[12px]"
-                @click="handleBatchAdd(n)"
-              >
-                +{{ n }} 题
-              </Button>
-            </div>
-            <div class="flex items-center gap-1.5 pt-1">
-              <Input
-                v-model="customBatchCount"
-                type="number"
-                min="1"
-                max="20"
-                class="h-8 w-20 px-2 text-center font-mono text-[12px]"
-                aria-label="自定义题数"
-              />
-              <Button
-                type="button"
-                variant="primary"
-                size="sm"
-                class="min-h-8 flex-1 text-[12px]"
-                @click="handleBatchAdd(Number(customBatchCount) || 1)"
-              >
-                确定添加
-              </Button>
-            </div>
-          </PopoverContent>
-        </Popover>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" class="w-56">
+            <DropdownMenuItem
+              class="py-2 text-[13px]"
+              @select="editor.addItem(editor.activeSection.value.id, 'compound')"
+            >
+              <Layers class="size-4 text-ink-muted" />
+              <span>含多问大题（第(1)(2)问）</span>
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              class="py-2 text-[13px]"
+              @select="editor.addItem(editor.activeSection.value.id, 'group')"
+            >
+              <FolderPlus class="size-4 text-ink-muted" />
+              <span>材料/案例题（共用一段材料）</span>
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
     </div>
 
@@ -372,54 +412,48 @@ const GROUP_DELIMITER_OPTIONS: Array<{ value: GroupDelimiterStyle; label: string
         v-if="!editor.activeSection.value"
         class="flex h-full min-h-60 flex-col items-center justify-center gap-3 text-center text-ink-muted"
       >
-        <p class="text-[14px] font-medium text-ink">请先添加一个大题开始组卷</p>
-        <p class="text-[12px]">可在左侧大纲底部的“添加大题”选择预设题型。</p>
+        <p class="text-[15px] font-medium text-ink">请先添加一个大题开始出卷</p>
+        <p class="text-[13px]">点击左侧目录底部的“添加新大题”，选择您要出的题型。</p>
       </div>
 
       <div
         v-else-if="editor.activeSection.value.items.length === 0 || !editor.activeItem.value"
         class="flex h-full min-h-64 flex-col items-center justify-center gap-3 rounded-control border border-dashed border-line bg-surface p-6 text-center"
       >
-        <p class="text-[14px] font-medium text-ink">
-          “{{ editor.activeSection.value.title || '当前大题' }}”暂无试题
+        <p class="text-[15px] font-medium text-ink">
+          “{{ editor.activeSection.value.title || '当前大题' }}”还没有题目
         </p>
-        <p class="text-[12px] text-ink-muted">点击下方按钮立即新建一道题目，或批量生成空题骨架：</p>
+        <p class="text-[13px] text-ink-muted">点击下方按钮添加第 1 道题，写完一题再加下一题：</p>
         <div class="flex flex-wrap justify-center gap-2 pt-1">
           <Button
             type="button"
             variant="primary"
             size="sm"
+            class="min-h-9 px-3.5 text-[13px]"
             @click="editor.addItem(editor.activeSection.value.id, 'standard')"
           >
-            <Plus class="size-3.5" />
-            添加普通小题
+            <Plus class="size-4" />
+            添加普通题
           </Button>
           <Button
             type="button"
             variant="secondary"
             size="sm"
+            class="min-h-9 px-3.5 text-[13px]"
             @click="editor.addItem(editor.activeSection.value.id, 'compound')"
           >
-            <Layers class="size-3.5" />
-            添加子母题
+            <Layers class="size-4" />
+            添加含多问大题
           </Button>
           <Button
             type="button"
             variant="secondary"
             size="sm"
+            class="min-h-9 px-3.5 text-[13px]"
             @click="editor.addItem(editor.activeSection.value.id, 'group')"
           >
-            <FolderPlus class="size-3.5" />
-            添加题组
-          </Button>
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            @click="editor.batchAddStandardQuestions(editor.activeSection.value.id, 5)"
-          >
-            <Sparkles class="size-3.5" />
-            批量生成 5 题
+            <FolderPlus class="size-4" />
+            添加材料/案例题
           </Button>
         </div>
       </div>
@@ -428,23 +462,22 @@ const GROUP_DELIMITER_OPTIONS: Array<{ value: GroupDelimiterStyle; label: string
       <div v-else-if="editor.activeItem.value.kind === 'standard'" class="space-y-4">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex flex-wrap items-center gap-2">
-            <Badge variant="accent" class="font-mono tabular-nums">
+            <Badge variant="accent" class="px-2.5 py-0.5 font-mono text-[13px] tabular-nums">
               第 {{ activeQuestionNumber }} 题
             </Badge>
-            <Badge variant="outline">普通题</Badge>
 
             <div
               v-if="editor.activeSection.value.scoreMode === 'per-question'"
               class="flex items-center gap-1"
             >
-              <Label for="focused-q-score" class="text-[12px] text-ink-muted">本题</Label>
+              <Label for="focused-q-score" class="text-[13px] text-ink-muted">本题</Label>
               <Input
                 id="focused-q-score"
                 type="number"
                 min="0.5"
                 step="0.5"
                 placeholder="分值"
-                class="h-7 w-18 px-2 text-center font-mono text-[12px]"
+                class="h-8 w-18 px-2 text-center font-mono text-[13px]"
                 :model-value="editor.activeItem.value.score ?? ''"
                 @update:model-value="
                   (v) => {
@@ -454,127 +487,204 @@ const GROUP_DELIMITER_OPTIONS: Array<{ value: GroupDelimiterStyle; label: string
                   }
                 "
               />
-              <span class="text-[12px] text-ink-muted">分</span>
+              <span class="text-[13px] text-ink-muted">分</span>
             </div>
           </div>
 
-          <div class="flex flex-wrap items-center gap-1">
+          <div class="flex items-center gap-1">
+            <DropdownMenu>
+              <DropdownMenuTrigger as-child>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  class="min-h-8 px-2 text-[12px] text-ink-muted"
+                  aria-label="本题更多操作"
+                >
+                  <MoreHorizontal class="size-4" />
+                  <span>更多</span>
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" class="w-48">
+                <DropdownMenuItem
+                  :disabled="itemIndexInSection(editor.activeItem.value.id) <= 0"
+                  @select="
+                    editor.moveItem(editor.activeSection.value.id, editor.activeItem.value.id, -1)
+                  "
+                >
+                  <ArrowUp class="size-4 text-ink-muted" />
+                  <span>上移一题</span>
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  :disabled="
+                    itemIndexInSection(editor.activeItem.value.id) >=
+                    editor.activeSection.value.items.length - 1
+                  "
+                  @select="
+                    editor.moveItem(editor.activeSection.value.id, editor.activeItem.value.id, 1)
+                  "
+                >
+                  <ArrowDown class="size-4 text-ink-muted" />
+                  <span>下移一题</span>
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  @select="
+                    editor.duplicateItem(editor.activeSection.value.id, editor.activeItem.value.id)
+                  "
+                >
+                  <Copy class="size-4 text-ink-muted" />
+                  <span>复制这一题</span>
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  @select="
+                    editor.convertStandardToCompound(
+                      editor.activeSection.value.id,
+                      editor.activeItem.value.id,
+                    )
+                  "
+                >
+                  <Layers class="size-4 text-ink-muted" />
+                  <span>拆分为多个小问</span>
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+
             <Button
               type="button"
               variant="ghost"
               size="sm"
-              class="min-h-7 px-2 text-[12px]"
+              class="min-h-8 px-2 text-[12px] text-danger hover:text-danger"
+              title="删除当前题目"
+              aria-label="删除当前题目"
               @click="
-                editor.convertStandardToCompound(
+                requestRemoveActiveItem(
                   editor.activeSection.value.id,
                   editor.activeItem.value.id,
+                  editor.activeItem.value.stem.trim().length > 0,
+                  `第 ${activeQuestionNumber} 题`,
                 )
               "
             >
-              <Layers class="size-3.5" />
-              转为子母题
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              class="min-h-7 w-7 px-0"
-              :disabled="itemIndexInSection(editor.activeItem.value.id) <= 0"
-              aria-label="上移当前题目"
-              @click="
-                editor.moveItem(editor.activeSection.value.id, editor.activeItem.value.id, -1)
-              "
-            >
-              <ArrowUp class="size-3.5" />
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              class="min-h-7 w-7 px-0"
-              :disabled="
-                itemIndexInSection(editor.activeItem.value.id) >=
-                editor.activeSection.value.items.length - 1
-              "
-              aria-label="下移当前题目"
-              @click="editor.moveItem(editor.activeSection.value.id, editor.activeItem.value.id, 1)"
-            >
-              <ArrowDown class="size-3.5" />
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              class="min-h-7 w-7 px-0"
-              aria-label="复制当前题目"
-              @click="
-                editor.duplicateItem(editor.activeSection.value.id, editor.activeItem.value.id)
-              "
-            >
-              <Copy class="size-3.5" />
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              class="min-h-7 w-7 px-0 text-danger hover:text-danger"
-              aria-label="删除当前题目"
-              @click="editor.removeItem(editor.activeSection.value.id, editor.activeItem.value.id)"
-            >
-              <Trash2 class="size-3.5" />
+              <Trash2 class="size-4" />
+              <span>删除</span>
             </Button>
           </div>
         </div>
 
         <!-- Stem -->
         <div class="space-y-1.5">
-          <Label for="focused-standard-stem" class="text-[12px]">题目题干</Label>
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <Label for="focused-standard-stem" class="text-[14px] font-medium">题目内容</Label>
+            <div class="flex flex-wrap items-center gap-1" aria-label="常用符号快捷插入">
+              <button
+                v-for="sym in PRIMARY_SYMBOLS"
+                :key="sym.label"
+                type="button"
+                :title="sym.title"
+                class="inline-flex h-7 min-w-7 items-center justify-center rounded-[6px] border border-line bg-surface px-1.5 text-[12px] text-ink transition-colors hover:border-ink/40 hover:bg-control"
+                @click="
+                  editor.activeItem.value?.kind === 'standard' &&
+                  insertSymbolIntoText(
+                    editor.activeItem.value.stem,
+                    sym.text,
+                    standardStemRef,
+                    (next) => {
+                      if (editor.activeItem.value?.kind === 'standard') {
+                        editor.activeItem.value.stem = next
+                      }
+                    },
+                  )
+                "
+              >
+                {{ sym.label }}
+              </button>
+              <Popover v-model:open="moreSymbolsOpen">
+                <PopoverTrigger as-child>
+                  <button
+                    type="button"
+                    class="inline-flex h-7 items-center gap-0.5 rounded-[6px] border border-line bg-surface px-2 text-[12px] text-ink-muted transition-colors hover:border-ink/40 hover:bg-control hover:text-ink"
+                  >
+                    <span>更多符号</span>
+                    <ChevronDown class="size-3" />
+                  </button>
+                </PopoverTrigger>
+                <PopoverContent align="end" class="w-64 p-2.5">
+                  <div class="grid grid-cols-6 gap-1.5">
+                    <button
+                      v-for="sym in MORE_SYMBOLS"
+                      :key="sym.label"
+                      type="button"
+                      :title="sym.title"
+                      class="inline-flex h-8 items-center justify-center rounded-[6px] border border-line bg-surface text-[13px] text-ink transition-colors hover:border-ink/40 hover:bg-control"
+                      @click="
+                        editor.activeItem.value?.kind === 'standard' &&
+                        insertSymbolIntoText(
+                          editor.activeItem.value.stem,
+                          sym.text,
+                          standardStemRef,
+                          (next) => {
+                            if (editor.activeItem.value?.kind === 'standard') {
+                              editor.activeItem.value.stem = next
+                            }
+                          },
+                        );
+                        moreSymbolsOpen = false
+                      "
+                    >
+                      {{ sym.label }}
+                    </button>
+                  </div>
+                </PopoverContent>
+              </Popover>
+            </div>
+          </div>
           <Textarea
             id="focused-standard-stem"
             ref="standardStemRef"
             v-model="editor.activeItem.value.stem"
-            :rows="3"
+            :rows="4"
             :invalid="!editor.activeItem.value.stem.trim()"
-            class="min-h-22 bg-surface text-[14px]"
-            placeholder="输入题干正文（支持多行换行，也可直接粘贴含 A. B. C. D. 选项的整道题目）…"
+            class="min-h-28 bg-surface text-[15px] leading-relaxed"
+            placeholder="请在这里输入或粘贴题目内容…"
           />
 
           <div
             v-if="standardEmbeddedOptions"
-            class="flex flex-wrap items-center justify-between gap-2 rounded-control border border-accent/40 bg-surface px-3 py-2 text-[12px]"
+            class="flex flex-wrap items-center justify-between gap-2 rounded-control border border-accent/40 bg-surface px-3 py-2 text-[13px]"
           >
             <span class="text-ink">
-              <Wand2 class="mr-1 inline size-3.5 text-accent" />
-              检测到题干中包含
-              {{ standardEmbeddedOptions.options.length }} 个选项，是否拆分到选项栏？
+              <Wand2 class="mr-1 inline size-4 text-accent" />
+              检测到您粘贴了 {{ standardEmbeddedOptions.options.length }} 个选项，是否自动分好？
             </span>
             <Button
               type="button"
               variant="secondary"
               size="sm"
-              class="min-h-7 px-2.5 text-[12px]"
+              class="min-h-8 px-3 text-[12px]"
               @click="
                 editor.activeItem.value?.kind === 'standard' &&
                 applySplitOptions(editor.activeItem.value, standardEmbeddedOptions)
               "
             >
-              一键拆分到选项栏
+              一键自动分开
             </Button>
           </div>
         </div>
 
-        <!-- Options -->
-        <div class="space-y-2 rounded-control border border-line bg-surface p-3">
+        <!-- Options (shown cleanly for choice questions or when options exist; non-choice questions only show a subtle link) -->
+        <div
+          v-if="editor.activeItem.value.options.length > 0 || isChoiceSection"
+          class="space-y-2.5 rounded-control border border-line bg-surface p-3.5"
+        >
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <span class="text-[12px] font-medium text-ink-muted">
-              选项（选填，留空则不输出选项行）
-            </span>
+            <span class="text-[13px] font-medium text-ink">选项内容</span>
             <div class="flex flex-wrap items-center gap-1.5">
               <Button
                 type="button"
                 variant="secondary"
                 size="sm"
-                class="min-h-7 px-2 text-[12px]"
+                class="min-h-8 px-2.5 text-[12px]"
                 @click="
                   editor.activeItem.value?.kind === 'standard' &&
                   editor.addPresetOptions(editor.activeItem.value)
@@ -582,7 +692,7 @@ const GROUP_DELIMITER_OPTIONS: Array<{ value: GroupDelimiterStyle; label: string
               >
                 <Plus class="size-3.5" />
                 {{
-                  editor.activeItem.value.options.length === 0 ? '添加 A/B/C/D 选项' : '添加选项'
+                  editor.activeItem.value.options.length === 0 ? '添加 A/B/C/D 选项' : '再加一个选项'
                 }}
               </Button>
               <Button
@@ -590,32 +700,32 @@ const GROUP_DELIMITER_OPTIONS: Array<{ value: GroupDelimiterStyle; label: string
                 type="button"
                 variant="ghost"
                 size="sm"
-                class="min-h-7 px-2 text-[12px] text-ink-muted hover:text-danger"
+                class="min-h-8 px-2 text-[12px] text-ink-muted hover:text-danger"
                 @click="
                   editor.activeItem.value?.kind === 'standard' &&
                   editor.clearOptions(editor.activeItem.value)
                 "
               >
-                清空
+                清空选项
               </Button>
             </div>
           </div>
 
-          <div v-if="editor.activeItem.value.options.length > 0" class="space-y-1.5">
+          <div v-if="editor.activeItem.value.options.length > 0" class="space-y-2">
             <div
               v-for="(opt, optIdx) in editor.activeItem.value.options"
               :key="optIdx"
-              class="flex items-center gap-1.5"
+              class="flex items-center gap-2"
             >
               <Input
                 v-model="opt.label"
-                class="h-8 w-11 shrink-0 bg-raised px-1.5 text-center font-mono text-[12px]"
+                class="h-9 w-12 shrink-0 bg-raised px-1.5 text-center font-mono text-[13px] font-medium"
                 aria-label="选项序号"
               />
               <Input
                 v-model="opt.text"
-                class="h-8 min-w-0 flex-1 bg-raised px-2.5 text-[13px]"
-                :placeholder="`输入选项 ${opt.label} 内容（回车新增下一项）`"
+                class="h-9 min-w-0 flex-1 bg-raised px-3 text-[14px]"
+                :placeholder="`输入选项 ${opt.label} 内容`"
                 @keydown.enter.prevent="
                   editor.activeItem.value?.kind === 'standard' &&
                   onOptionEnterKey(editor.activeItem.value, optIdx)
@@ -625,17 +735,32 @@ const GROUP_DELIMITER_OPTIONS: Array<{ value: GroupDelimiterStyle; label: string
                 type="button"
                 variant="ghost"
                 size="sm"
-                class="min-h-7 w-7 shrink-0 px-0 text-ink-muted hover:text-danger"
+                class="min-h-8 w-8 shrink-0 px-0 text-ink-muted hover:text-danger"
                 aria-label="删除选项"
                 @click="
                   editor.activeItem.value?.kind === 'standard' &&
                   editor.removeOptionAt(editor.activeItem.value, optIdx)
                 "
               >
-                <Trash2 class="size-3.5" />
+                <Trash2 class="size-4" />
               </Button>
             </div>
           </div>
+        </div>
+        <div v-else class="flex justify-start">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            class="min-h-8 px-2 text-[12px] text-ink-muted"
+            @click="
+              editor.activeItem.value?.kind === 'standard' &&
+              editor.addPresetOptions(editor.activeItem.value)
+            "
+          >
+            <Plus class="size-3.5" />
+            这道题需要选项？点此添加 A/B/C/D
+          </Button>
         </div>
 
         <!-- Answer (with 1-click Option Pills when options exist) -->
@@ -649,12 +774,12 @@ const GROUP_DELIMITER_OPTIONS: Array<{ value: GroupDelimiterStyle; label: string
               v-if="editor.activeItem.value.options.length > 0"
               class="flex flex-wrap items-center gap-1"
             >
-              <span class="mr-0.5 text-[11px] text-ink-muted">快捷点选：</span>
+              <span class="mr-0.5 text-[12px] text-ink-muted">快捷点选：</span>
               <button
                 v-for="opt in editor.activeItem.value.options"
                 :key="opt.label"
                 type="button"
-                class="inline-flex h-6 min-w-6 items-center justify-center rounded-[6px] border px-1.5 font-mono text-[11px] font-medium transition-colors"
+                class="inline-flex h-7 min-w-7 items-center justify-center rounded-[6px] border px-2 font-mono text-[12px] font-medium transition-colors"
                 :class="
                   isOptionAnswerSelected(editor.activeItem.value.answer, opt.label)
                     ? 'border-ink bg-ink text-surface'
@@ -670,6 +795,30 @@ const GROUP_DELIMITER_OPTIONS: Array<{ value: GroupDelimiterStyle; label: string
                 "
               >
                 {{ opt.label }}
+              </button>
+            </div>
+            <div v-else-if="isTrueFalseSection" class="flex flex-wrap items-center gap-1.5">
+              <span class="mr-0.5 text-[12px] text-ink-muted">快捷点选：</span>
+              <button
+                v-for="tf in [
+                  { label: '正确（√）', value: '正确' },
+                  { label: '错误（×）', value: '错误' },
+                ]"
+                :key="tf.value"
+                type="button"
+                class="inline-flex h-7 items-center justify-center rounded-[6px] border px-2.5 text-[12px] font-medium transition-colors"
+                :class="
+                  editor.activeItem.value.answer.trim() === tf.value
+                    ? 'border-ink bg-ink text-surface'
+                    : 'border-line bg-raised text-ink hover:border-ink/40'
+                "
+                @click="
+                  editor.activeItem.value?.kind === 'standard' &&
+                  (editor.activeItem.value.answer =
+                    editor.activeItem.value.answer.trim() === tf.value ? '' : tf.value)
+                "
+              >
+                {{ tf.label }}
               </button>
             </div>
           </div>
@@ -807,7 +956,7 @@ const GROUP_DELIMITER_OPTIONS: Array<{ value: GroupDelimiterStyle; label: string
               第 {{ activeQuestionNumber }} 题
             </Badge>
             <Badge variant="outline">
-              子母题 · {{ editor.activeItem.value.subQuestions.length }} 问
+              含多问大题 · {{ editor.activeItem.value.subQuestions.length }} 问
             </Badge>
 
             <div
@@ -879,11 +1028,20 @@ const GROUP_DELIMITER_OPTIONS: Array<{ value: GroupDelimiterStyle; label: string
               type="button"
               variant="ghost"
               size="sm"
-              class="min-h-7 w-7 px-0 text-danger hover:text-danger"
+              class="min-h-8 w-8 px-0 text-danger hover:text-danger"
+              title="删除当前题目"
               aria-label="删除当前题目"
-              @click="editor.removeItem(editor.activeSection.value.id, editor.activeItem.value.id)"
+              @click="
+                requestRemoveActiveItem(
+                  editor.activeSection.value.id,
+                  editor.activeItem.value.id,
+                  editor.activeItem.value.stem.trim().length > 0 ||
+                    editor.activeItem.value.subQuestions.some((s) => s.stem.trim().length > 0),
+                  `第 ${activeQuestionNumber} 题（含 ${editor.activeItem.value.subQuestions.length} 个小问）`,
+                )
+              "
             >
-              <Trash2 class="size-3.5" />
+              <Trash2 class="size-4" />
             </Button>
           </div>
         </div>
@@ -1316,11 +1474,20 @@ const GROUP_DELIMITER_OPTIONS: Array<{ value: GroupDelimiterStyle; label: string
               type="button"
               variant="ghost"
               size="sm"
-              class="min-h-7 w-7 px-0 text-danger hover:text-danger"
+              class="min-h-8 w-8 px-0 text-danger hover:text-danger"
+              title="删除该材料/案例题"
               aria-label="删除题组"
-              @click="editor.removeItem(editor.activeSection.value.id, editor.activeItem.value.id)"
+              @click="
+                requestRemoveActiveItem(
+                  editor.activeSection.value.id,
+                  editor.activeItem.value.id,
+                  editor.activeItem.value.passage.trim().length > 0 ||
+                    editor.activeItem.value.questions.some((q) => q.stem.trim().length > 0),
+                  `该材料/案例题（含 ${editor.activeItem.value.questions.length} 道小题）`,
+                )
+              "
             >
-              <Trash2 class="size-3.5" />
+              <Trash2 class="size-4" />
             </Button>
           </div>
         </div>
@@ -1696,21 +1863,21 @@ const GROUP_DELIMITER_OPTIONS: Array<{ value: GroupDelimiterStyle; label: string
 
     <!-- Zone 3: Pinned Bottom Rapid-Entry Bar -->
     <div
-      class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-line bg-surface px-3.5 py-2"
+      class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-line bg-surface px-3.5 py-2.5"
     >
-      <div class="flex items-center gap-1.5">
+      <div class="flex items-center gap-2">
         <Button
           type="button"
           variant="secondary"
           size="sm"
-          class="min-h-8 px-2.5 text-[12px]"
+          class="min-h-9 px-3 text-[13px]"
           :disabled="!editor.canGoPrev.value"
           @click="editor.goPrev()"
         >
-          <ArrowLeft class="size-3.5" />
+          <ArrowLeft class="size-4" />
           上一题
         </Button>
-        <span class="min-w-16 text-center font-mono text-[12px] text-ink-muted tabular-nums">
+        <span class="min-w-16 text-center font-mono text-[13px] text-ink-muted tabular-nums">
           {{ editor.activeNavIndex.value >= 0 ? editor.activeNavIndex.value + 1 : 0 }} /
           {{ editor.flatNavEntries.value.length }}
         </span>
@@ -1718,25 +1885,67 @@ const GROUP_DELIMITER_OPTIONS: Array<{ value: GroupDelimiterStyle; label: string
           type="button"
           variant="secondary"
           size="sm"
-          class="min-h-8 px-2.5 text-[12px]"
+          class="min-h-9 px-3 text-[13px]"
           :disabled="!editor.canGoNext.value"
           @click="editor.goNext()"
         >
           下一题
-          <ArrowRight class="size-3.5" />
+          <ArrowRight class="size-4" />
         </Button>
       </div>
 
-      <Button
-        type="button"
-        variant="primary"
-        size="sm"
-        class="min-h-8 px-3 text-[12px]"
-        @click="editor.addNextQuestion()"
-      >
-        <Plus class="size-3.5" />
-        新增下一题 (Ctrl+Enter)
-      </Button>
+      <div class="flex flex-wrap items-center gap-2">
+        <DropdownMenu>
+          <DropdownMenuTrigger as-child>
+            <Button type="button" variant="secondary" size="sm" class="min-h-9 px-3 text-[13px]">
+              <span>换下一个大题</span>
+              <ChevronDown class="size-4" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" class="w-52">
+            <DropdownMenuItem
+              v-for="preset in SECTION_PRESETS"
+              :key="preset.id"
+              class="py-2 text-[13px]"
+              @select="handleSwitchNextSection(preset)"
+            >
+              <Plus class="size-3.5 text-ink-muted" />
+              <span>{{ preset.label }}</span>
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+
+        <Button
+          type="button"
+          variant="primary"
+          size="sm"
+          class="min-h-9 px-4 text-[13px] font-medium"
+          title="快捷键：Ctrl + Enter"
+          @click="editor.addNextQuestion()"
+        >
+          <Plus class="size-4" />
+          写下一题
+        </Button>
+      </div>
     </div>
+
+    <!-- Delete Item Confirmation Dialog -->
+    <AlertDialog
+      :open="pendingDeleteItem !== null"
+      @update:open="(val) => !val && (pendingDeleteItem = null)"
+    >
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>确定删除这道题目吗？</AlertDialogTitle>
+          <AlertDialogDescription>
+            将删除“{{ pendingDeleteItem?.label }}”。如果误删，可随时点击顶部“撤销”按钮恢复。
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>取消</AlertDialogCancel>
+          <AlertDialogAction @click="confirmRemoveActiveItem">确定删除</AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   </section>
 </template>
