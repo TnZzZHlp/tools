@@ -1,4 +1,19 @@
 import {
+  hasRichContent,
+  isRichTextHtml,
+  parseRichTextBlocks,
+  richBlocksToHtml,
+  richBlocksToPlainText,
+  richTextToPlainText,
+  runsToPlainText,
+  stripLeadingPrefixFromRichValue,
+  trimRichParagraphBlocks,
+  type RichBlock,
+  type RichRun,
+  type RichTableBlock,
+  type RichTextAlign,
+} from './richText'
+import {
   DIFFICULTY_LEVELS,
   type CompoundQuestionItem,
   type ExamDocument,
@@ -27,6 +42,10 @@ export interface RenderedParagraph {
   text: string
   prefix?: string
   body?: string
+  richRuns?: RichRun[]
+  richAlign?: RichTextAlign
+  richIndent?: number
+  richTable?: RichTableBlock
   sectionId?: string
   itemId?: string
   childId?: string
@@ -141,14 +160,173 @@ function splitTrimmedLines(raw: string): string[] {
   return lines
 }
 
-function formatOptionLines(options: QuestionOption[]): string[] {
-  return options
-    .map((opt) => ({
-      label: opt.label.trim(),
-      text: opt.text.trim(),
+function splitRichContentBlocks(raw: string): RichBlock[] {
+  if (!isRichTextHtml(raw)) {
+    const lines = splitTrimmedLines(raw)
+    return lines.map((line) => ({
+      type: 'paragraph',
+      runs: line ? [{ type: 'text', text: line, marks: {} }] : [],
     }))
-    .filter((opt) => opt.label.length > 0 && opt.text.length > 0)
-    .map((opt) => `${opt.label}.${opt.text}`)
+  }
+  return trimRichParagraphBlocks(parseRichTextBlocks(raw))
+}
+
+function pushRichBlocks(
+  out: RenderedParagraph[],
+  raw: string,
+  options: {
+    firstRole: RenderedParagraphRole
+    prefix?: string
+    emitEmptyFirst?: boolean
+    sectionId: string
+    itemId: string
+    questionNumber?: number
+    childId?: string
+  },
+) {
+  const blocks = splitRichContentBlocks(raw)
+  const prefix = options.prefix
+  const isRich = isRichTextHtml(raw)
+
+  if (blocks.length === 0) {
+    if (options.emitEmptyFirst) {
+      out.push({
+        role: options.firstRole,
+        text: prefix ?? '',
+        prefix,
+        body: prefix !== undefined ? '' : undefined,
+        sectionId: options.sectionId,
+        itemId: options.itemId,
+        childId: options.childId,
+        questionNumber: options.questionNumber,
+      })
+    }
+    return
+  }
+
+  const first = blocks[0]
+  let startIdx = 1
+
+  if (first && first.type === 'paragraph') {
+    const bodyText = runsToPlainText(first.runs)
+    out.push({
+      role: options.firstRole,
+      text: prefix !== undefined ? `${prefix}${bodyText}` : bodyText,
+      prefix,
+      body: prefix !== undefined ? bodyText : undefined,
+      richRuns: isRich ? first.runs : undefined,
+      richAlign: first.align,
+      richIndent: first.indent,
+      sectionId: options.sectionId,
+      itemId: options.itemId,
+      childId: options.childId,
+      questionNumber: options.questionNumber,
+    })
+  } else if (first && first.type === 'table') {
+    if (prefix !== undefined) {
+      out.push({
+        role: options.firstRole,
+        text: prefix,
+        prefix,
+        body: '',
+        sectionId: options.sectionId,
+        itemId: options.itemId,
+        childId: options.childId,
+        questionNumber: options.questionNumber,
+      })
+      startIdx = 0
+    } else {
+      out.push({
+        role: options.firstRole,
+        text: richBlocksToPlainText([first]),
+        richTable: first,
+        sectionId: options.sectionId,
+        itemId: options.itemId,
+        childId: options.childId,
+        questionNumber: options.questionNumber,
+      })
+    }
+  }
+
+  for (let i = startIdx; i < blocks.length; i += 1) {
+    const block = blocks[i]
+    if (!block) continue
+    if (block.type === 'table') {
+      out.push({
+        role: 'continuation',
+        text: richBlocksToPlainText([block]),
+        richTable: block,
+        sectionId: options.sectionId,
+        itemId: options.itemId,
+        childId: options.childId,
+        questionNumber: options.questionNumber,
+      })
+    } else {
+      const text = runsToPlainText(block.runs)
+      out.push({
+        role: 'continuation',
+        text,
+        richRuns: isRich ? block.runs : undefined,
+        richAlign: block.align,
+        richIndent: block.indent,
+        sectionId: options.sectionId,
+        itemId: options.itemId,
+        childId: options.childId,
+        questionNumber: options.questionNumber,
+      })
+    }
+  }
+}
+
+function pushOptionParagraphs(
+  out: RenderedParagraph[],
+  options: QuestionOption[],
+  sectionId: string,
+  itemId: string,
+  questionNumber?: number,
+  childId?: string,
+) {
+  for (const opt of options) {
+    const label = opt.label.trim()
+    if (!label || !hasRichContent(opt.text)) continue
+    const optPrefix = `${label}.`
+    if (!isRichTextHtml(opt.text)) {
+      const cleanText = opt.text.trim()
+      out.push({
+        role: 'option',
+        text: `${optPrefix}${cleanText}`,
+        sectionId,
+        itemId,
+        childId,
+        questionNumber,
+      })
+      continue
+    }
+    const blocks = splitRichContentBlocks(opt.text)
+    const runs: RichRun[] = []
+    for (let i = 0; i < blocks.length; i += 1) {
+      const b = blocks[i]
+      if (!b) continue
+      if (i > 0) runs.push({ type: 'text', text: ' ', marks: {} })
+      if (b.type === 'paragraph') {
+        runs.push(...b.runs)
+      } else {
+        runs.push({ type: 'text', text: richBlocksToPlainText([b]), marks: {} })
+      }
+    }
+    const bodyText = runsToPlainText(runs).trim()
+    out.push({
+      role: 'option',
+      text: `${optPrefix}${bodyText}`,
+      prefix: optPrefix,
+      body: bodyText,
+      richRuns: runs,
+      sectionId,
+      itemId,
+      childId,
+      questionNumber,
+    })
+  }
 }
 
 function pushTaggedBlock(
@@ -160,32 +338,15 @@ function pushTaggedBlock(
   questionNumber?: number,
   childId?: string,
 ) {
-  const lines = splitTrimmedLines(content)
-  const first = lines[0]
-  if (first === undefined) return
-  out.push({
-    role: 'tag',
-    text: `${tagName}${first}`,
+  pushRichBlocks(out, content, {
+    firstRole: 'tag',
     prefix: tagName,
-    body: first,
+    emitEmptyFirst: false,
     sectionId,
     itemId,
-    childId,
     questionNumber,
+    childId,
   })
-  for (let i = 1; i < lines.length; i += 1) {
-    const line = lines[i]
-    if (line !== undefined) {
-      out.push({
-        role: 'continuation',
-        text: line,
-        sectionId,
-        itemId,
-        childId,
-        questionNumber,
-      })
-    }
-  }
 }
 
 function pushQuestionSteps(
@@ -196,38 +357,21 @@ function pushQuestionSteps(
   questionNumber?: number,
   childId?: string,
 ) {
-  const nonEmptySteps = steps
-    .map((step) => splitTrimmedLines(step))
-    .filter((lines) => lines.length > 0)
+  const nonEmptySteps = steps.filter((step) => hasRichContent(step))
 
   for (let idx = 0; idx < nonEmptySteps.length; idx += 1) {
-    const lines = nonEmptySteps[idx]
-    if (!lines) continue
-    const first = lines[0] ?? ''
+    const step = nonEmptySteps[idx]
+    if (!step) continue
     const tagPrefix = `【步骤${idx + 1}】`
-    out.push({
-      role: 'tag',
-      text: `${tagPrefix}${first}`,
+    pushRichBlocks(out, step, {
+      firstRole: 'tag',
       prefix: tagPrefix,
-      body: first,
+      emitEmptyFirst: false,
       sectionId,
       itemId,
-      childId,
       questionNumber,
+      childId,
     })
-    for (let lineIdx = 1; lineIdx < lines.length; lineIdx += 1) {
-      const line = lines[lineIdx]
-      if (line !== undefined) {
-        out.push({
-          role: 'continuation',
-          text: line,
-          sectionId,
-          itemId,
-          childId,
-          questionNumber,
-        })
-      }
-    }
   }
 }
 
@@ -258,42 +402,17 @@ function pushStemWithOptions(
   questionNumber?: number,
   childId?: string,
 ) {
-  const lines = splitTrimmedLines(stem)
-  const first = lines[0] ?? ''
-  out.push({
-    role,
-    text: `${prefix}${first}`,
+  pushRichBlocks(out, stem, {
+    firstRole: role,
     prefix,
-    body: first,
+    emitEmptyFirst: true,
     sectionId,
     itemId,
-    childId,
     questionNumber,
+    childId,
   })
-  for (let i = 1; i < lines.length; i += 1) {
-    const line = lines[i]
-    if (line !== undefined) {
-      out.push({
-        role: 'continuation',
-        text: line,
-        sectionId,
-        itemId,
-        childId,
-        questionNumber,
-      })
-    }
-  }
 
-  for (const optionLine of formatOptionLines(options)) {
-    out.push({
-      role: 'option',
-      text: optionLine,
-      sectionId,
-      itemId,
-      childId,
-      questionNumber,
-    })
-  }
+  pushOptionParagraphs(out, options, sectionId, itemId, questionNumber, childId)
 }
 
 function pushStandardOrGroupChild(
@@ -331,12 +450,12 @@ function pushStandardOrGroupChild(
     }
   }
 
-  if (item.answer.trim()) {
+  if (hasRichContent(item.answer)) {
     pushTaggedBlock(out, '【答案】', item.answer, sectionId, effectiveItemId, qNumber, childId)
   }
 
-  const hasSteps = item.steps.some((step) => step.trim().length > 0)
-  if (item.analysis.trim()) {
+  const hasSteps = item.steps.some((step) => hasRichContent(step))
+  if (hasRichContent(item.analysis)) {
     pushTaggedBlock(out, '【解析】', item.analysis, sectionId, effectiveItemId, qNumber, childId)
   } else if (hasSteps) {
     out.push({
@@ -392,7 +511,7 @@ function pushCompoundQuestion(
     pushTaggedBlock(out, '【知识点】', kp, sectionId, item.id, qNumber)
   }
 
-  const hasAnySubAnswer = item.subQuestions.some((sub) => sub.answer.trim().length > 0)
+  const hasAnySubAnswer = item.subQuestions.some((sub) => hasRichContent(sub.answer))
   if (hasAnySubAnswer) {
     out.push({
       role: 'tag-header',
@@ -407,34 +526,19 @@ function pushCompoundQuestion(
       const sub = item.subQuestions[subIdx]
       if (!sub) continue
       const subPrefix = `（${subIdx + 1}）`
-      const lines = splitTrimmedLines(sub.answer)
-      const first = lines[0] ?? ''
-      out.push({
-        role: 'sub-answer',
-        text: `${subPrefix}${first}`,
+      pushRichBlocks(out, sub.answer, {
+        firstRole: 'sub-answer',
         prefix: subPrefix,
-        body: first,
+        emitEmptyFirst: true,
         sectionId,
         itemId: item.id,
         questionNumber: qNumber,
       })
-      for (let i = 1; i < lines.length; i += 1) {
-        const line = lines[i]
-        if (line !== undefined) {
-          out.push({
-            role: 'continuation',
-            text: line,
-            sectionId,
-            itemId: item.id,
-            questionNumber: qNumber,
-          })
-        }
-      }
     }
   }
 
   const hasAnySubAnalysisOrSteps = item.subQuestions.some(
-    (sub) => sub.analysis.trim().length > 0 || sub.steps.some((step) => step.trim().length > 0),
+    (sub) => hasRichContent(sub.analysis) || sub.steps.some((step) => hasRichContent(step)),
   )
   if (hasAnySubAnalysisOrSteps) {
     out.push({
@@ -450,30 +554,15 @@ function pushCompoundQuestion(
       const sub = item.subQuestions[subIdx]
       if (!sub) continue
       const subPrefix = `（${subIdx + 1}）`
-      const lines = splitTrimmedLines(sub.analysis)
-      const first = lines[0] ?? ''
-      out.push({
-        role: 'sub-analysis',
-        text: `${subPrefix}${first}`,
+      pushRichBlocks(out, sub.analysis, {
+        firstRole: 'sub-analysis',
         prefix: subPrefix,
-        body: first,
+        emitEmptyFirst: true,
         sectionId,
         itemId: item.id,
         questionNumber: qNumber,
       })
-      for (let i = 1; i < lines.length; i += 1) {
-        const line = lines[i]
-        if (line !== undefined) {
-          out.push({
-            role: 'continuation',
-            text: line,
-            sectionId,
-            itemId: item.id,
-            questionNumber: qNumber,
-          })
-        }
-      }
-      if (sub.steps.some((step) => step.trim().length > 0)) {
+      if (sub.steps.some((step) => hasRichContent(step))) {
         pushQuestionSteps(out, sub.steps, sectionId, item.id, qNumber)
       }
     }
@@ -524,26 +613,12 @@ export function buildRenderedParagraphs(doc: ExamDocument): RenderedParagraph[] 
           itemId: item.id,
         })
 
-        const passageLines = splitTrimmedLines(item.passage)
-        if (passageLines.length > 0) {
-          out.push({
-            role: 'group-passage',
-            text: passageLines[0] ?? '',
-            sectionId: section.id,
-            itemId: item.id,
-          })
-          for (let i = 1; i < passageLines.length; i += 1) {
-            const line = passageLines[i]
-            if (line !== undefined) {
-              out.push({
-                role: 'continuation',
-                text: line,
-                sectionId: section.id,
-                itemId: item.id,
-              })
-            }
-          }
-        }
+        pushRichBlocks(out, item.passage, {
+          firstRole: 'group-passage',
+          emitEmptyFirst: false,
+          sectionId: section.id,
+          itemId: item.id,
+        })
 
         for (const child of item.questions) {
           const qNum = questionNumbers.get(child.id) ?? 1
@@ -697,7 +772,7 @@ export function validateExamDocument(doc: ExamDocument): ValidationIssue[] {
     for (const item of section.items) {
       if (item.kind === 'standard') {
         const qNum = questionNumbers.get(item.id) ?? 0
-        if (!item.stem.trim()) {
+        if (!hasRichContent(item.stem)) {
           issues.push({
             severity: 'error',
             code: 'empty-question-stem',
@@ -727,7 +802,7 @@ export function validateExamDocument(doc: ExamDocument): ValidationIssue[] {
             itemId: item.id,
           })
         }
-        if (item.steps.some((step) => step.trim().length > 0) && !item.analysis.trim()) {
+        if (item.steps.some((step) => hasRichContent(step)) && !hasRichContent(item.analysis)) {
           issues.push({
             severity: 'warning',
             code: 'steps-without-analysis',
@@ -738,7 +813,7 @@ export function validateExamDocument(doc: ExamDocument): ValidationIssue[] {
         }
       } else if (item.kind === 'compound') {
         const qNum = questionNumbers.get(item.id) ?? 0
-        if (!item.stem.trim()) {
+        if (!hasRichContent(item.stem)) {
           issues.push({
             severity: 'error',
             code: 'empty-question-stem',
@@ -781,7 +856,7 @@ export function validateExamDocument(doc: ExamDocument): ValidationIssue[] {
         for (let subIdx = 0; subIdx < item.subQuestions.length; subIdx += 1) {
           const sub = item.subQuestions[subIdx]
           if (!sub) continue
-          if (!sub.stem.trim()) {
+          if (!hasRichContent(sub.stem)) {
             issues.push({
               severity: 'error',
               code: 'empty-sub-question-stem',
@@ -790,10 +865,10 @@ export function validateExamDocument(doc: ExamDocument): ValidationIssue[] {
               itemId: item.id,
             })
           }
-          if (sub.answer.trim()) {
+          if (hasRichContent(sub.answer)) {
             answeredCount += 1
           }
-          if (sub.steps.some((step) => step.trim().length > 0) && !sub.analysis.trim()) {
+          if (sub.steps.some((step) => hasRichContent(step)) && !hasRichContent(sub.analysis)) {
             issues.push({
               severity: 'warning',
               code: 'steps-without-analysis',
@@ -815,7 +890,7 @@ export function validateExamDocument(doc: ExamDocument): ValidationIssue[] {
       } else {
         const grpIdx = groupIndexes.get(item.id) ?? 1
         const grpLabel = formatGroupDelimiter(item.delimiterStyle, grpIdx)
-        if (!item.passage.trim()) {
+        if (!hasRichContent(item.passage)) {
           issues.push({
             severity: 'error',
             code: 'empty-group-passage',
@@ -835,7 +910,7 @@ export function validateExamDocument(doc: ExamDocument): ValidationIssue[] {
         }
         for (const child of item.questions) {
           const qNum = questionNumbers.get(child.id) ?? 0
-          if (!child.stem.trim()) {
+          if (!hasRichContent(child.stem)) {
             issues.push({
               severity: 'error',
               code: 'empty-question-stem',
@@ -858,7 +933,7 @@ export function validateExamDocument(doc: ExamDocument): ValidationIssue[] {
               childId: child.id,
             })
           }
-          if (child.steps.some((step) => step.trim().length > 0) && !child.analysis.trim()) {
+          if (child.steps.some((step) => hasRichContent(step)) && !hasRichContent(child.analysis)) {
             issues.push({
               severity: 'warning',
               code: 'steps-without-analysis',
@@ -880,6 +955,42 @@ export function splitEmbeddedOptions(rawStem: string): {
   stem: string
   options: QuestionOption[]
 } | null {
+  if (isRichTextHtml(rawStem)) {
+    const blocks = trimRichParagraphBlocks(parseRichTextBlocks(rawStem))
+    const startIdx = blocks.findIndex(
+      (b) => b.type === 'paragraph' && /^A\s*[.．、)\]]\s*\S/.test(runsToPlainText(b.runs).trim()),
+    )
+    if (startIdx <= 0) return null
+
+    const stemBlocks = blocks.slice(0, startIdx)
+    const stemHtml = richBlocksToHtml(stemBlocks, { preferPlainText: true })
+    if (!hasRichContent(stemHtml)) return null
+
+    const parsedOptions: QuestionOption[] = []
+    for (let i = startIdx; i < blocks.length; i += 1) {
+      const b = blocks[i]
+      if (!b || b.type !== 'paragraph') return null
+      const plain = runsToPlainText(b.runs).trim()
+      if (!plain) continue
+      const singleMatch = plain.match(/^([A-H]\s*[.．、)\]]\s*)(.*)$/)
+      if (!singleMatch?.[1]) return null
+      const label = singleMatch[1].trim().charAt(0)
+      const expectedLabel = String.fromCharCode(65 + parsedOptions.length)
+      // If multiple options are on one line (e.g. "A.xxx  B.yyy"), fall back to plain split below
+      if (/(?:\t+|\s{2,})[B-H]\s*[.．、)\]]/.test(plain)) {
+        const plainFallback = splitEmbeddedOptions(richTextToPlainText(rawStem))
+        return plainFallback ? { stem: stemHtml, options: plainFallback.options } : null
+      }
+      if (label !== expectedLabel) return null
+      const blockHtml = richBlocksToHtml([b], { preferPlainText: true, singleLine: true })
+      const optRich = stripLeadingPrefixFromRichValue(blockHtml, singleMatch[1].length)
+      parsedOptions.push({ label, text: optRich })
+    }
+
+    if (parsedOptions.length < 2) return null
+    return { stem: stemHtml, options: parsedOptions }
+  }
+
   const lines = rawStem.replace(/\r\n?/g, '\n').split('\n')
   const startIdx = lines.findIndex((line) => /^A\s*[.．、)\]]\s*\S/.test(line.trim()))
   if (startIdx <= 0) return null
@@ -940,7 +1051,7 @@ export function prepareExamDocumentForExport(
       const items = section.items
         .map((item) => {
           if (item.kind === 'standard') {
-            if (skipEmpty && !item.stem.trim()) return null
+            if (skipEmpty && !hasRichContent(item.stem)) return null
             if (includeAnswers) return item
             return {
               ...item,
@@ -954,7 +1065,7 @@ export function prepareExamDocumentForExport(
 
           if (item.kind === 'compound') {
             const subQuestions = item.subQuestions
-              .filter((sub) => !skipEmpty || sub.stem.trim().length > 0)
+              .filter((sub) => !skipEmpty || hasRichContent(sub.stem))
               .map((sub) =>
                 includeAnswers
                   ? sub
@@ -965,7 +1076,7 @@ export function prepareExamDocumentForExport(
                       steps: [],
                     },
               )
-            if (skipEmpty && (!item.stem.trim() || subQuestions.length === 0)) {
+            if (skipEmpty && (!hasRichContent(item.stem) || subQuestions.length === 0)) {
               return null
             }
             return {
@@ -977,7 +1088,7 @@ export function prepareExamDocumentForExport(
           }
 
           const questions = item.questions
-            .filter((child) => !skipEmpty || child.stem.trim().length > 0)
+            .filter((child) => !skipEmpty || hasRichContent(child.stem))
             .map((child) =>
               includeAnswers
                 ? child
@@ -988,7 +1099,7 @@ export function prepareExamDocumentForExport(
                     steps: [],
                   },
             )
-          if (skipEmpty && (!item.passage.trim() || questions.length === 0)) {
+          if (skipEmpty && (!hasRichContent(item.passage) || questions.length === 0)) {
             return null
           }
           return {

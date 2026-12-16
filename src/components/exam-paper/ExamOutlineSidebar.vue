@@ -23,6 +23,7 @@ import {
 import { useExamPaperContext } from '@/composables/useExamPaperEditor'
 import { SECTION_PRESETS, type SectionPreset } from '@/lib/exam-paper/presets'
 import { formatGroupDelimiter, formatScore, toChineseNumeral } from '@/lib/exam-paper/render'
+import { hasRichContent, richTextToPlainText } from '@/lib/exam-paper/richText'
 import type { ExamSection, SectionItem } from '@/lib/exam-paper/types'
 
 const emit = defineEmits<{
@@ -52,23 +53,23 @@ function sectionScoreBadge(section: ExamSection): string {
 
 function itemLabel(item: SectionItem): string {
   if (item.kind === 'group') {
-    const passage = item.passage.trim().replace(/\s+/g, ' ')
-    return passage || '材料内容待填写'
+    const passage = richTextToPlainText(item.passage).trim().replace(/\s+/g, ' ')
+    return passage || (hasRichContent(item.passage) ? '[图文/表格材料]' : '材料内容待填写')
   }
-  const clean = item.stem.trim().replace(/\s+/g, ' ')
-  return clean || '未填题干'
+  const clean = richTextToPlainText(item.stem).trim().replace(/\s+/g, ' ')
+  return clean || (hasRichContent(item.stem) ? '[图文/表格题目]' : '未填题干')
 }
 
 function itemHasAnswer(item: SectionItem): boolean {
-  if (item.kind === 'standard') return item.answer.trim().length > 0
-  if (item.kind === 'compound') return item.subQuestions.some((sub) => sub.answer.trim().length > 0)
+  if (item.kind === 'standard') return hasRichContent(item.answer)
+  if (item.kind === 'compound') return item.subQuestions.some((sub) => hasRichContent(sub.answer))
   return false
 }
 
 function itemHasAnalysis(item: SectionItem): boolean {
-  if (item.kind === 'standard') return item.analysis.trim().length > 0
+  if (item.kind === 'standard') return hasRichContent(item.analysis)
   if (item.kind === 'compound') {
-    return item.subQuestions.some((sub) => sub.analysis.trim().length > 0)
+    return item.subQuestions.some((sub) => hasRichContent(sub.analysis))
   }
   return false
 }
@@ -226,7 +227,10 @@ function confirmRemoveSection() {
                   }}
                 </span>
                 <span class="min-w-0 flex-1 truncate">
-                  {{ item.passage.trim() ? item.passage.trim() : '材料内容待填写' }}
+                  {{
+                    richTextToPlainText(item.passage).trim() ||
+                    (hasRichContent(item.passage) ? '[图文/表格材料]' : '材料内容待填写')
+                  }}
                 </span>
                 <span
                   v-if="(editor.issueCountByItem.value.get(item.id)?.errors ?? 0) > 0"
@@ -256,12 +260,15 @@ function confirmRemoveSection() {
                   </span>
                   <span
                     class="min-w-0 flex-1 truncate"
-                    :class="!child.stem.trim() && 'text-ink-faint italic'"
+                    :class="!hasRichContent(child.stem) && 'text-ink-faint italic'"
                   >
-                    {{ child.stem.trim() || '未填题干' }}
+                    {{
+                      richTextToPlainText(child.stem).trim() ||
+                      (hasRichContent(child.stem) ? '[图文/表格题目]' : '未填题干')
+                    }}
                   </span>
                   <span
-                    v-if="child.answer.trim()"
+                    v-if="hasRichContent(child.answer)"
                     class="shrink-0 text-[11px] text-accent"
                     title="已填答案"
                   >
@@ -295,7 +302,7 @@ function confirmRemoveSection() {
               </span>
               <span
                 class="min-w-0 flex-1 truncate"
-                :class="!item.stem.trim() && 'text-ink-faint italic'"
+                :class="!hasRichContent(item.stem) && 'text-ink-faint italic'"
               >
                 {{ itemLabel(item) }}
               </span>

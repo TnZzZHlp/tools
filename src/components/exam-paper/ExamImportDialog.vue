@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Check, ClipboardCopy, FileUp, Sparkles, Upload } from 'lucide-vue-next'
 
+import ExamRichEditor from './ExamRichEditor.vue'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -19,9 +20,11 @@ import {
   parseExamDocx,
   parseExamJson,
   parseExamPdf,
+  parseExamRichHtml,
   parseExamText,
 } from '@/lib/exam-paper/parser'
 import { computePaperStats } from '@/lib/exam-paper/render'
+import { hasRichContent, isRichTextHtml } from '@/lib/exam-paper/richText'
 import type { ExamDocument } from '@/lib/exam-paper/types'
 
 const open = defineModel<boolean>('open', { default: false })
@@ -44,9 +47,11 @@ const promptCopied = ref(false)
 let copyTimer: ReturnType<typeof setTimeout> | undefined
 
 const parsedTextResult = computed(() => {
-  if (!rawText.value.trim()) return { doc: null, error: '' }
+  if (!hasRichContent(rawText.value)) return { doc: null, error: '' }
   try {
-    const doc = parseExamText(rawText.value)
+    const doc = isRichTextHtml(rawText.value)
+      ? parseExamRichHtml(rawText.value)
+      : parseExamText(rawText.value)
     return { doc, error: '' }
   } catch (err) {
     return { doc: null, error: err instanceof Error ? err.message : '文本解析失败。' }
@@ -208,7 +213,7 @@ onBeforeUnmount(() => clearTimeout(copyTimer))
               }}
             </p>
             <p class="text-[13px] text-ink-muted">
-              支持 Word（.docx）、PDF（.pdf）、纯文本（.txt）或之前保存的备份文件（.json），全部在本地处理
+              支持本工具导出的 Word（.docx）无损重新导入继续编辑，也支持外部 Word、PDF、纯文本或 JSON 备份文件，全部在本地处理
             </p>
           </button>
         </TabsContent>
@@ -217,15 +222,16 @@ onBeforeUnmount(() => clearTimeout(copyTimer))
           value="text"
           class="mt-0 flex min-h-0 flex-1 flex-col gap-2 data-[state=inactive]:hidden"
         >
-          <Textarea
-            v-model="rawText"
-            :rows="10"
-            class="min-h-56 flex-1 resize-y font-mono text-[13px] leading-6"
-            placeholder="直接从文档里复制题目粘贴到这里，例如：&#10;2026年春季期末考试试卷&#10;一、单项选择题（每小题2分）&#10;1.题目内容&#10;A.选项A&#10;B.选项B"
-            spellcheck="false"
-          />
+          <div class="min-h-56 flex-1 overflow-y-auto">
+            <ExamRichEditor
+              v-model="rawText"
+              :show-toolbar="false"
+              min-height-class="min-h-56"
+              placeholder="直接从 Word / WPS / 题库网页复制试卷粘贴到这里，自动保留波浪线、着重号、上下标、加粗、图片、表格等格式…"
+            />
+          </div>
           <p class="text-[12px] text-ink-muted">
-            自动识别大题标题（如“一、选择题”）、题号（如“1.”）、A/B/C/D 选项以及小问（（1））。
+            自动识别大题标题（如“一、选择题”）、题号（如“1.”）、A/B/C/D 选项以及小问（（1）），同时保留原有语义格式。
           </p>
         </TabsContent>
 

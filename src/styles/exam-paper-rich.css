@@ -1,0 +1,99 @@
+/* Shared rich-text presentation styles for ExamPaper editor and preview */
+
+.exam-wavy-underline,
+.exam-rich-content [data-underline='wave'] {
+  text-decoration-line: underline;
+  text-decoration-style: wavy;
+  text-decoration-thickness: 1.2px;
+  text-underline-offset: 3px;
+}
+
+.exam-emphasis-dot,
+.exam-rich-content [data-emphasis='dot'] {
+  -webkit-text-emphasis: dot;
+  text-emphasis: dot;
+  -webkit-text-emphasis-position: under right;
+  text-emphasis-position: under right;
+}
+
+.exam-rich-content u {
+  text-decoration-line: underline;
+  text-underline-offset: 3px;
+}
+
+.exam-rich-content s {
+  text-decoration-line: line-through;
+}
+
+.exam-rich-content sup {
+  font-size: 0.75em;
+  vertical-align: super;
+  line-height: 0;
+}
+
+.exam-rich-content sub {
+  font-size: 0.75em;
+  vertical-align: sub;
+  line-height: 0;
+}
+
+.exam-rich-content mark {
+  border-radius: 2px;
+  padding: 0 2px;
+  color: inherit;
+}
+
+.exam-rich-content img {
+  display: inline-block;
+  max-width: 100%;
+  height: auto;
+  vertical-align: middle;
+  border-radius: 4px;
+  margin: 2px 2px;
+}
+
+.exam-rich-content table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 6px 0;
+  table-layout: auto;
+  font-size: 0.94em;
+}
+
+.exam-rich-content th,
+.exam-rich-content td {
+  border: 1px solid var(--p0seid0n-line);
+  padding: 4px 8px;
+  vertical-align: middle;
+  min-width: 2.5rem;
+}
+
+.exam-rich-content th {
+  background-color: var(--p0seid0n-control);
+  font-weight: 600;
+}
+
+.exam-rich-content .selectedCell {
+  background-color: color-mix(in srgb, var(--p0seid0n-download) 14%, transparent);
+}
+
+.exam-rich-editor .ProseMirror {
+  outline: none;
+  word-break: break-word;
+}
+
+.exam-rich-editor .ProseMirror p {
+  margin: 0;
+}
+
+.exam-rich-editor .ProseMirror p + p {
+  margin-top: 0.2em;
+}
+
+.exam-rich-editor .ProseMirror p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  color: var(--p0seid0n-ink-faint);
+  pointer-events: none;
+  float: left;
+  height: 0;
+}

@@ -1,4 +1,28 @@
+import {
+  computeExamBodyTextHash,
+  EXAM_STATE_NS,
+  EXAM_STATE_XML_PATH,
+} from './docxBuilder'
 import { normalizeKnowledgePoints } from './render'
+import {
+  examValueToEditorHtml,
+  isNeutralBackgroundColor,
+  isNeutralTextColor,
+  isRichTextHtml,
+  normalizeCssColor,
+  richBlocksToHtml,
+  runsToPlainText,
+  serializeTableToHtml,
+  splitRichHtmlToLines,
+  stripLeadingPrefixFromRichValue,
+  type RichMarks,
+  type RichParagraphBlock,
+  type RichRun,
+  type RichTableBlock,
+  type RichTableCell,
+  type RichTableRow,
+  type RichTextAlign,
+} from './richText'
 import {
   createCompoundQuestion,
   createGroupChildQuestion,
@@ -35,11 +59,20 @@ function isDifficultyLevel(value: string): value is DifficultyLevel {
 }
 
 function appendLine(existing: string, line: string): string {
-  return existing ? `${existing}\n${line}` : line
+  if (!existing) return line
+  if (!line) return existing
+  if (isRichTextHtml(existing) || isRichTextHtml(line)) {
+    return `${examValueToEditorHtml(existing)}${examValueToEditorHtml(line)}`
+  }
+  return `${existing}\n${line}`
 }
 
 function appendStemLine(existing: string, line: string): string {
   if (!existing) return line
+  if (!line) return existing
+  if (isRichTextHtml(existing) || isRichTextHtml(line)) {
+    return `${examValueToEditorHtml(existing)}${examValueToEditorHtml(line)}`
+  }
   if (existing.length >= 22 && !/[。！？：:;；”’）)]$/.test(existing)) {
     const needsSpace = /[A-Za-z0-9]$/.test(existing) && /^[A-Za-z0-9]/.test(line)
     return `${existing}${needsSpace ? ' ' : ''}${line}`
@@ -190,19 +223,26 @@ function parseGroupDelimiter(line: string): {
   return null
 }
 
-function parseScorePrefix(body: string): { score?: number; stem: string } {
-  const match = body.match(/^[（(]\s*本题\s*(\d+(?:\.\d+)?)\s*分\s*[)）]\s*(.*)$/)
-  if (!match) return { stem: body }
-  const score = Number(match[1])
+interface ParsedInputLine {
+  plainText: string
+  richValue: string
+  isTable?: boolean
+}
+
+function parseScorePrefixWithRich(
+  plainBody: string,
+  richBody: string,
+): { score?: number; stem: string } {
+  const match = plainBody.match(/^([（(]\s*本题\s*(\d+(?:\.\d+)?)\s*分\s*[)）]\s*)(.*)$/)
+  if (!match?.[1]) return { stem: richBody }
+  const score = Number(match[2])
   return {
     score: Number.isFinite(score) && score > 0 ? score : undefined,
-    stem: (match[2] ?? '').trim(),
+    stem: stripLeadingPrefixFromRichValue(richBody, match[1].length),
   }
 }
 
-export function parseExamText(rawText: string): ExamDocument {
-  const lines = rawText.replace(/\r\n?/g, '\n').split('\n')
-
+function parseExamLines(inputLines: ParsedInputLine[]): ExamDocument {
   let title = ''
   const sections: ExamSection[] = []
   const sectionTotalScores = new Map<string, number>()
@@ -222,9 +262,47 @@ export function parseExamText(rawText: string): ExamDocument {
     return currentSection
   }
 
-  for (const rawLine of lines) {
-    const line = rawLine.trim()
-    if (!line) continue
+  for (const item of inputLines) {
+    const line = item.plainText.trim()
+    const richLine = item.richValue
+    if (!line && !item.isTable) continue
+
+    if (item.isTable) {
+      if (currentQuestion) {
+        if ('subQuestions' in currentQuestion) {
+          const sub = activeSubIndex >= 0 ? currentQuestion.subQuestions[activeSubIndex] : undefined
+          if (tagMode === 'step' && sub && sub.steps.length > 0) {
+            const lastIdx = sub.steps.length - 1
+            sub.steps[lastIdx] = appendLine(sub.steps[lastIdx] ?? '', richLine)
+          } else if (tagMode === 'analysis' && sub) {
+            sub.analysis = appendLine(sub.analysis, richLine)
+          } else if (tagMode === 'answer' && sub) {
+            sub.answer = appendLine(sub.answer, richLine)
+          } else if (tagMode === 'stem' && sub) {
+            sub.stem = appendStemLine(sub.stem, richLine)
+          } else if (tagMode === 'stem') {
+            currentQuestion.stem = appendStemLine(currentQuestion.stem, richLine)
+          }
+        } else {
+          if (tagMode === 'step' && currentQuestion.steps.length > 0) {
+            const lastIdx = currentQuestion.steps.length - 1
+            currentQuestion.steps[lastIdx] = appendLine(
+              currentQuestion.steps[lastIdx] ?? '',
+              richLine,
+            )
+          } else if (tagMode === 'analysis') {
+            currentQuestion.analysis = appendLine(currentQuestion.analysis, richLine)
+          } else if (tagMode === 'answer') {
+            currentQuestion.answer = appendLine(currentQuestion.answer, richLine)
+          } else if (tagMode === 'stem') {
+            currentQuestion.stem = appendStemLine(currentQuestion.stem, richLine)
+          }
+        }
+      } else if (currentGroup && currentGroup.questions.length === 0) {
+        currentGroup.passage = appendLine(currentGroup.passage, richLine)
+      }
+      continue
+    }
 
     // Ignore template-only inline instruction notes inside question groups
     if (/^说明：题组暂不支持设置小题的[“"]难度[”"]和[“"]知识点[”"]/.test(line)) {
@@ -293,9 +371,11 @@ export function parseExamText(rawText: string): ExamDocument {
     }
 
     // Numbered question: 1．... or 1. ... or 1、...
-    const qMatch = line.match(/^(\d+)\s*([.．、])\s*(.*)$/)
-    if (qMatch) {
-      const { score, stem } = parseScorePrefix((qMatch[3] ?? '').trim())
+    const qMatch = line.match(/^(\d+\s*[.．、]\s*)(.*)$/)
+    if (qMatch?.[1]) {
+      const plainBody = (qMatch[2] ?? '').trim()
+      const richBody = stripLeadingPrefixFromRichValue(richLine, qMatch[1].length)
+      const { score, stem } = parseScorePrefixWithRich(plainBody, richBody)
       if (score !== undefined && section.scoreMode === 'none') {
         section.scoreMode = 'per-question'
       }
@@ -321,10 +401,10 @@ export function parseExamText(rawText: string): ExamDocument {
     }
 
     // Sub-question or sub-answer/analysis marker: （1）... or (1)...
-    const subMatch = line.match(/^[（(](\d+)[)）]\s*(.*)$/)
-    if (subMatch && currentQuestion && !('questions' in currentQuestion)) {
-      const subNumber = Math.max(1, Number(subMatch[1]))
-      const subBody = (subMatch[2] ?? '').trim()
+    const subMatch = line.match(/^([（(](\d+)[)）]\s*)(.*)$/)
+    if (subMatch?.[1] && currentQuestion && !('questions' in currentQuestion)) {
+      const subNumber = Math.max(1, Number(subMatch[2]))
+      const subBody = stripLeadingPrefixFromRichValue(richLine, subMatch[1].length)
 
       if (tagMode === 'stem' && !('subQuestions' in currentQuestion) && !currentGroup) {
         // Promote standard question to compound question
@@ -391,32 +471,34 @@ export function parseExamText(rawText: string): ExamDocument {
         continue
       }
 
-      const ansMatch = line.match(/^【答案】\s*(.*)$/)
-      if (ansMatch) {
+      const ansMatch = line.match(/^(【答案】\s*)(.*)$/)
+      if (ansMatch?.[1]) {
         tagMode = 'answer'
         activeSubIndex = -1
-        const ansBody = (ansMatch[1] ?? '').trim()
-        if (!('subQuestions' in currentQuestion) && ansBody) {
-          currentQuestion.answer = appendLine(currentQuestion.answer, ansBody)
+        const plainAnsBody = (ansMatch[2] ?? '').trim()
+        if (!('subQuestions' in currentQuestion) && plainAnsBody) {
+          const richAnsBody = stripLeadingPrefixFromRichValue(richLine, ansMatch[1].length)
+          currentQuestion.answer = appendLine(currentQuestion.answer, richAnsBody)
         }
         continue
       }
 
-      const anaMatch = line.match(/^【解析】\s*(.*)$/)
-      if (anaMatch) {
+      const anaMatch = line.match(/^(【解析】\s*)(.*)$/)
+      if (anaMatch?.[1]) {
         tagMode = 'analysis'
         activeSubIndex = -1
-        const anaBody = (anaMatch[1] ?? '').trim()
-        if (!('subQuestions' in currentQuestion) && anaBody) {
-          currentQuestion.analysis = appendLine(currentQuestion.analysis, anaBody)
+        const plainAnaBody = (anaMatch[2] ?? '').trim()
+        if (!('subQuestions' in currentQuestion) && plainAnaBody) {
+          const richAnaBody = stripLeadingPrefixFromRichValue(richLine, anaMatch[1].length)
+          currentQuestion.analysis = appendLine(currentQuestion.analysis, richAnaBody)
         }
         continue
       }
 
-      const stepMatch = line.match(/^【步骤\s*\d+\s*】\s*(.*)$/)
-      if (stepMatch) {
+      const stepMatch = line.match(/^(【步骤\s*\d+\s*】\s*)(.*)$/)
+      if (stepMatch?.[1]) {
         tagMode = 'step'
-        const stepBody = (stepMatch[1] ?? '').trim()
+        const stepBody = stripLeadingPrefixFromRichValue(richLine, stepMatch[1].length)
         if ('subQuestions' in currentQuestion) {
           const targetSub = currentQuestion.subQuestions[activeSubIndex >= 0 ? activeSubIndex : 0]
           if (targetSub) {
@@ -432,14 +514,31 @@ export function parseExamText(rawText: string): ExamDocument {
       if (tagMode === 'stem') {
         const parsedOptions = parseOptionsFromLine(line)
         if (parsedOptions) {
+          const resolvedOptions =
+            parsedOptions.countOnLine === 1 && isRichTextHtml(richLine)
+              ? (() => {
+                  const optPrefixMatch = line.match(/^([A-H]\s*[.．、)\]]\s*)/)
+                  const firstOpt = parsedOptions.options[0]
+                  if (optPrefixMatch?.[1] && firstOpt) {
+                    return [
+                      {
+                        label: firstOpt.label,
+                        text: stripLeadingPrefixFromRichValue(richLine, optPrefixMatch[1].length),
+                      },
+                    ]
+                  }
+                  return parsedOptions.options
+                })()
+              : parsedOptions.options
+
           if ('subQuestions' in currentQuestion && activeSubIndex >= 0) {
             const sub = currentQuestion.subQuestions[activeSubIndex]
             if (sub) {
-              sub.options.push(...parsedOptions.options)
+              sub.options.push(...resolvedOptions)
               continue
             }
           } else if (!('subQuestions' in currentQuestion)) {
-            currentQuestion.options.push(...parsedOptions.options)
+            currentQuestion.options.push(...resolvedOptions)
             continue
           }
         }
@@ -450,26 +549,29 @@ export function parseExamText(rawText: string): ExamDocument {
         const sub = activeSubIndex >= 0 ? currentQuestion.subQuestions[activeSubIndex] : undefined
         if (tagMode === 'step' && sub && sub.steps.length > 0) {
           const lastIdx = sub.steps.length - 1
-          sub.steps[lastIdx] = appendLine(sub.steps[lastIdx] ?? '', line)
+          sub.steps[lastIdx] = appendLine(sub.steps[lastIdx] ?? '', richLine)
         } else if (tagMode === 'analysis' && sub) {
-          sub.analysis = appendLine(sub.analysis, line)
+          sub.analysis = appendLine(sub.analysis, richLine)
         } else if (tagMode === 'answer' && sub) {
-          sub.answer = appendLine(sub.answer, line)
+          sub.answer = appendLine(sub.answer, richLine)
         } else if (tagMode === 'stem' && sub) {
-          sub.stem = appendStemLine(sub.stem, line)
+          sub.stem = appendStemLine(sub.stem, richLine)
         } else if (tagMode === 'stem') {
-          currentQuestion.stem = appendStemLine(currentQuestion.stem, line)
+          currentQuestion.stem = appendStemLine(currentQuestion.stem, richLine)
         }
       } else {
         if (tagMode === 'step' && currentQuestion.steps.length > 0) {
           const lastIdx = currentQuestion.steps.length - 1
-          currentQuestion.steps[lastIdx] = appendLine(currentQuestion.steps[lastIdx] ?? '', line)
+          currentQuestion.steps[lastIdx] = appendLine(
+            currentQuestion.steps[lastIdx] ?? '',
+            richLine,
+          )
         } else if (tagMode === 'analysis') {
-          currentQuestion.analysis = appendLine(currentQuestion.analysis, line)
+          currentQuestion.analysis = appendLine(currentQuestion.analysis, richLine)
         } else if (tagMode === 'answer') {
-          currentQuestion.answer = appendLine(currentQuestion.answer, line)
+          currentQuestion.answer = appendLine(currentQuestion.answer, richLine)
         } else if (tagMode === 'stem') {
-          currentQuestion.stem = appendStemLine(currentQuestion.stem, line)
+          currentQuestion.stem = appendStemLine(currentQuestion.stem, richLine)
         }
       }
       continue
@@ -477,7 +579,7 @@ export function parseExamText(rawText: string): ExamDocument {
 
     // Group passage lines before the first child question
     if (currentGroup && currentGroup.questions.length === 0) {
-      currentGroup.passage = appendLine(currentGroup.passage, line)
+      currentGroup.passage = appendLine(currentGroup.passage, richLine)
     }
   }
 
@@ -493,6 +595,22 @@ export function parseExamText(rawText: string): ExamDocument {
     title: title || '未命名试卷',
     sections,
   }
+}
+
+export function parseExamText(rawText: string): ExamDocument {
+  const lines = rawText
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((rawLine) => {
+      const trimmed = rawLine.trim()
+      return { plainText: trimmed, richValue: trimmed }
+    })
+  return parseExamLines(lines)
+}
+
+export function parseExamRichHtml(rawHtml: string): ExamDocument {
+  const lines = splitRichHtmlToLines(rawHtml)
+  return parseExamLines(lines)
 }
 
 function parseNumberingDefinitions(numberingXml: string | undefined): {
@@ -558,8 +676,209 @@ function isHiddenWhiteRun(runEl: Element): boolean {
   return typeof val === 'string' && val.toUpperCase() === 'FFFFFF'
 }
 
-function extractParagraphText(pEl: Element): string {
-  const parts: string[] = []
+const R_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+const A_NS = 'http://schemas.openxmlformats.org/drawingml/2006/main'
+const WP_NS = 'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing'
+
+const WORD_HIGHLIGHT_MAP: Record<string, string> = {
+  yellow: '#FEF08A',
+  green: '#BBF7D0',
+  cyan: '#A5F3FC',
+  magenta: '#F5D0FE',
+  blue: '#BFDBFE',
+  red: '#FECACA',
+  darkYellow: '#FDE047',
+  lightGray: '#E5E7EB',
+}
+
+function getWordAttr(el: Element | null | undefined, name: string): string | null {
+  if (!el) return null
+  return el.getAttributeNS(W_NS, name) ?? el.getAttribute(`w:${name}`) ?? el.getAttribute(name)
+}
+
+function isWordBoolOn(el: Element | null | undefined): boolean {
+  if (!el) return false
+  const val = getWordAttr(el, 'val')
+  if (val === null || val === '') return true
+  const lower = val.toLowerCase()
+  return lower !== '0' && lower !== 'false' && lower !== 'off' && lower !== 'none'
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = ''
+  const chunkSize = 0x8000
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const chunk = bytes.subarray(i, i + chunkSize)
+    binary += String.fromCharCode(...chunk)
+  }
+  return typeof btoa === 'function' ? btoa(binary) : ''
+}
+
+function guessImageMime(targetPath: string): string | null {
+  const lower = targetPath.toLowerCase()
+  if (lower.endsWith('.png')) return 'image/png'
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg'
+  if (lower.endsWith('.gif')) return 'image/gif'
+  if (lower.endsWith('.webp')) return 'image/webp'
+  if (lower.endsWith('.bmp')) return 'image/bmp'
+  return null
+}
+
+function parseDocxImageMap(
+  entries: Map<string, Uint8Array>,
+  relsXmlText: string | undefined,
+): Map<string, string> {
+  const map = new Map<string, string>()
+  if (!relsXmlText || typeof DOMParser === 'undefined') return map
+  const parser = new DOMParser()
+  const xmlDoc = parser.parseFromString(relsXmlText, 'application/xml')
+  const rels = xmlDoc.getElementsByTagName('Relationship')
+  for (let i = 0; i < rels.length; i += 1) {
+    const rel = rels.item(i)
+    if (!rel) continue
+    const id = rel.getAttribute('Id')
+    const target = rel.getAttribute('Target')
+    const type = rel.getAttribute('Type') ?? ''
+    if (!id || !target || !type.endsWith('/image')) continue
+    const normalizedPath = target.startsWith('/') ? target.slice(1) : `word/${target.replace(/^\.\//, '')}`
+    const bytes = entries.get(normalizedPath)
+    const mime = guessImageMime(normalizedPath)
+    if (bytes && mime) {
+      map.set(id, `data:${mime};base64,${bytesToBase64(bytes)}`)
+    }
+  }
+  return map
+}
+
+function extractRunMarks(runEl: Element): RichMarks {
+  const marks: RichMarks = {}
+  const rPr = runEl.getElementsByTagNameNS(W_NS, 'rPr').item(0)
+  if (!rPr) return marks
+
+  const bEl = rPr.getElementsByTagNameNS(W_NS, 'b').item(0)
+  if (isWordBoolOn(bEl)) marks.bold = true
+
+  const iEl = rPr.getElementsByTagNameNS(W_NS, 'i').item(0)
+  if (isWordBoolOn(iEl)) marks.italic = true
+
+  const strikeEl =
+    rPr.getElementsByTagNameNS(W_NS, 'strike').item(0) ??
+    rPr.getElementsByTagNameNS(W_NS, 'dstrike').item(0)
+  if (isWordBoolOn(strikeEl)) marks.strike = true
+
+  const uEl = rPr.getElementsByTagNameNS(W_NS, 'u').item(0)
+  if (uEl) {
+    const uVal = (getWordAttr(uEl, 'val') ?? 'single').toLowerCase()
+    if (uVal !== 'none') {
+      marks.underline = uVal.includes('wav') ? 'wave' : 'single'
+    }
+  }
+
+  const emEl = rPr.getElementsByTagNameNS(W_NS, 'em').item(0)
+  if (emEl) {
+    const emVal = (getWordAttr(emEl, 'val') ?? '').toLowerCase()
+    if (emVal && emVal !== 'none') {
+      marks.emphasisDot = true
+    }
+  }
+
+  const vertEl = rPr.getElementsByTagNameNS(W_NS, 'vertAlign').item(0)
+  if (vertEl) {
+    const vVal = (getWordAttr(vertEl, 'val') ?? '').toLowerCase()
+    if (vVal === 'superscript') marks.sup = true
+    else if (vVal === 'subscript') marks.sub = true
+  }
+
+  const colorEl = rPr.getElementsByTagNameNS(W_NS, 'color').item(0)
+  if (colorEl) {
+    const rawColor = getWordAttr(colorEl, 'val')
+    const hex = rawColor ? normalizeCssColor(`#${rawColor.replace(/^#/, '')}`) : undefined
+    if (hex && !isNeutralTextColor(hex)) {
+      marks.color = hex
+    }
+  }
+
+  const hlEl = rPr.getElementsByTagNameNS(W_NS, 'highlight').item(0)
+  if (hlEl) {
+    const hlVal = getWordAttr(hlEl, 'val')
+    if (hlVal && hlVal.toLowerCase() !== 'none') {
+      const mapped = WORD_HIGHLIGHT_MAP[hlVal] ?? normalizeCssColor(hlVal)
+      if (mapped && !isNeutralBackgroundColor(mapped)) {
+        marks.highlight = mapped
+      }
+    }
+  }
+  if (!marks.highlight) {
+    const shdEl = rPr.getElementsByTagNameNS(W_NS, 'shd').item(0)
+    const fill = getWordAttr(shdEl, 'fill')
+    if (fill && fill.toLowerCase() !== 'auto') {
+      const hex = normalizeCssColor(`#${fill.replace(/^#/, '')}`)
+      if (hex && !isNeutralBackgroundColor(hex)) {
+        marks.highlight = hex
+      }
+    }
+  }
+
+  return marks
+}
+
+function extractDrawingImageRun(
+  drawingEl: Element,
+  imageMap: Map<string, string>,
+): RichRun | null {
+  const blipEl =
+    drawingEl.getElementsByTagNameNS(A_NS, 'blip').item(0) ??
+    drawingEl.getElementsByTagName('a:blip').item(0)
+  if (!blipEl) return null
+  const rId = blipEl.getAttributeNS(R_NS, 'embed') ?? blipEl.getAttribute('r:embed')
+  if (!rId) return null
+  const src = imageMap.get(rId)
+  if (!src) return null
+
+  const extentEl =
+    drawingEl.getElementsByTagNameNS(WP_NS, 'extent').item(0) ??
+    drawingEl.getElementsByTagName('wp:extent').item(0)
+  const cx = Number(extentEl?.getAttribute('cx') ?? '')
+  const cy = Number(extentEl?.getAttribute('cy') ?? '')
+  const width = Number.isFinite(cx) && cx > 0 ? Math.round(cx / 9525) : undefined
+  const height = Number.isFinite(cy) && cy > 0 ? Math.round(cy / 9525) : undefined
+
+  const docPrEl =
+    drawingEl.getElementsByTagNameNS(WP_NS, 'docPr').item(0) ??
+    drawingEl.getElementsByTagName('wp:docPr').item(0)
+  const alt = docPrEl?.getAttribute('descr') ?? docPrEl?.getAttribute('name') ?? undefined
+
+  return { type: 'image', src, alt, width, height }
+}
+
+function extractParagraphBlock(
+  pEl: Element,
+  imageMap: Map<string, string>,
+  prefix = '',
+): RichParagraphBlock {
+  const runs: RichRun[] = []
+  if (prefix) {
+    runs.push({ type: 'text', text: prefix, marks: {} })
+  }
+
+  const pPr = pEl.getElementsByTagNameNS(W_NS, 'pPr').item(0)
+  let align: RichTextAlign | undefined
+  let indent: number | undefined
+  if (pPr) {
+    const jcEl = pPr.getElementsByTagNameNS(W_NS, 'jc').item(0)
+    const jcVal = (getWordAttr(jcEl, 'val') ?? '').toLowerCase()
+    if (jcVal === 'center' || jcVal === 'right') {
+      align = jcVal
+    }
+    const indEl = pPr.getElementsByTagNameNS(W_NS, 'ind').item(0)
+    if (indEl) {
+      const firstLineChars = Number(getWordAttr(indEl, 'firstLineChars') ?? '0')
+      const firstLine = Number(getWordAttr(indEl, 'firstLine') ?? '0')
+      if (firstLineChars >= 100 || firstLine >= 200) {
+        indent = 2
+      }
+    }
+  }
 
   const walkRuns = (node: Element) => {
     for (let i = 0; i < node.children.length; i += 1) {
@@ -568,15 +887,22 @@ function extractParagraphText(pEl: Element): string {
       const localName = child.localName
       if (localName === 'r') {
         if (isHiddenWhiteRun(child)) continue
+        const marks = extractRunMarks(child)
         for (let j = 0; j < child.children.length; j += 1) {
           const rChild = child.children.item(j)
           if (!rChild) continue
           if (rChild.localName === 't') {
-            parts.push(rChild.textContent ?? '')
+            const text = rChild.textContent ?? ''
+            if (text) {
+              runs.push({ type: 'text', text, marks })
+            }
           } else if (rChild.localName === 'tab') {
-            parts.push('\t')
+            runs.push({ type: 'text', text: '\t', marks: {} })
           } else if (rChild.localName === 'br') {
-            parts.push('\n')
+            runs.push({ type: 'break' })
+          } else if (rChild.localName === 'drawing') {
+            const imgRun = extractDrawingImageRun(rChild, imageMap)
+            if (imgRun) runs.push(imgRun)
           }
         }
       } else if (localName === 'hyperlink') {
@@ -586,7 +912,111 @@ function extractParagraphText(pEl: Element): string {
   }
 
   walkRuns(pEl)
-  return parts.join('')
+  return { type: 'paragraph', align, indent, runs }
+}
+
+function extractDocxTable(tblEl: Element, imageMap: Map<string, string>): RichTableBlock | null {
+  const rows: RichTableRow[] = []
+  const trNodes: Element[] = []
+  for (let i = 0; i < tblEl.children.length; i += 1) {
+    const child = tblEl.children.item(i)
+    if (child?.localName === 'tr') trNodes.push(child)
+  }
+
+  for (let rowIdx = 0; rowIdx < trNodes.length; rowIdx += 1) {
+    const tr = trNodes[rowIdx]
+    if (!tr) continue
+    const cells: RichTableCell[] = []
+    for (let j = 0; j < tr.children.length; j += 1) {
+      const tc = tr.children.item(j)
+      if (!tc || tc.localName !== 'tc') continue
+      const tcPr = tc.getElementsByTagNameNS(W_NS, 'tcPr').item(0)
+      const gridSpanEl = tcPr?.getElementsByTagNameNS(W_NS, 'gridSpan').item(0)
+      const colspanRaw = Number(getWordAttr(gridSpanEl, 'val') ?? '1')
+      const colspan = Number.isInteger(colspanRaw) && colspanRaw > 1 ? colspanRaw : 1
+
+      const vMergeEl = tcPr?.getElementsByTagNameNS(W_NS, 'vMerge').item(0)
+      if (vMergeEl && getWordAttr(vMergeEl, 'val') !== 'restart') {
+        // Vertical merge continuation cell - skip in HTML representation
+        continue
+      }
+
+      const shdEl = tcPr?.getElementsByTagNameNS(W_NS, 'shd').item(0)
+      const fill = (getWordAttr(shdEl, 'fill') ?? '').toUpperCase()
+      const isHeader = rowIdx === 0 && (fill === 'F2F2F2' || fill === 'EEEEEE' || fill === 'E5E7EB')
+
+      const cellParagraphs: RichParagraphBlock[] = []
+      for (let k = 0; k < tc.children.length; k += 1) {
+        const pNode = tc.children.item(k)
+        if (pNode?.localName === 'p') {
+          cellParagraphs.push(extractParagraphBlock(pNode, imageMap))
+        }
+      }
+      cells.push({
+        header: isHeader,
+        colspan,
+        rowspan: 1,
+        blocks: cellParagraphs.length > 0 ? cellParagraphs : [{ type: 'paragraph', runs: [] }],
+      })
+    }
+    if (cells.length > 0) {
+      rows.push({ cells })
+    }
+  }
+
+  return rows.length > 0 ? { type: 'table', rows } : null
+}
+
+function tryRestoreEmbeddedDocxState(
+  entries: Map<string, Uint8Array>,
+  body: Element,
+  decoder: TextDecoder,
+  parser: DOMParser,
+): ExamDocument | null {
+  const candidateEntries: Uint8Array[] = []
+  const primary = entries.get(EXAM_STATE_XML_PATH)
+  if (primary) {
+    candidateEntries.push(primary)
+  }
+  for (const [name, bytes] of entries.entries()) {
+    if (name !== EXAM_STATE_XML_PATH && /^customXml\/item\d+\.xml$/i.test(name)) {
+      candidateEntries.push(bytes)
+    }
+  }
+  if (candidateEntries.length === 0) return null
+
+  // Compute current body text hash to detect whether user edited the .docx in Word/WPS
+  const tNodes = body.getElementsByTagNameNS(W_NS, 't')
+  const bodyChunks: string[] = []
+  for (let i = 0; i < tNodes.length; i += 1) {
+    const t = tNodes.item(i)
+    if (t?.textContent) {
+      bodyChunks.push(t.textContent)
+    }
+  }
+  const currentBodyHash = computeExamBodyTextHash(bodyChunks.join(''))
+
+  for (const rawBytes of candidateEntries) {
+    try {
+      const xmlText = decoder.decode(rawBytes)
+      const stateDoc = parser.parseFromString(xmlText, 'application/xml')
+      const root = stateDoc.documentElement
+      if (!root || root.localName !== 'examPaperState') continue
+      if (root.namespaceURI && root.namespaceURI !== EXAM_STATE_NS) continue
+      const savedHash = root.getAttribute('bodyHash')
+      if (!savedHash || savedHash !== currentBodyHash) {
+        // User edited the Word document externally; fall back to parsing the updated body XML
+        continue
+      }
+      const jsonPayload = root.textContent?.trim()
+      if (!jsonPayload) continue
+      return parseExamJson(jsonPayload)
+    } catch {
+      // Ignore malformed customXml part and fall back to body XML parsing
+    }
+  }
+
+  return null
 }
 
 export async function parseExamDocx(data: ArrayBuffer | Uint8Array): Promise<ExamDocument> {
@@ -604,6 +1034,8 @@ export async function parseExamDocx(data: ArrayBuffer | Uint8Array): Promise<Exa
   const docXmlText = decoder.decode(docEntry)
   const numberingEntry = entries.get('word/numbering.xml')
   const numberingXmlText = numberingEntry ? decoder.decode(numberingEntry) : undefined
+  const relsEntry = entries.get('word/_rels/document.xml.rels')
+  const relsXmlText = relsEntry ? decoder.decode(relsEntry) : undefined
 
   const parser = new DOMParser()
   const xmlDoc = parser.parseFromString(docXmlText, 'application/xml')
@@ -611,18 +1043,39 @@ export async function parseExamDocx(data: ArrayBuffer | Uint8Array): Promise<Exa
     throw new Error('word/document.xml 格式损坏，无法解析。')
   }
 
-  const { numToAbstract, abstractLevels } = parseNumberingDefinitions(numberingXmlText)
-  const counters = new Map<string, number>()
-
   const body = xmlDoc.getElementsByTagNameNS(W_NS, 'body').item(0)
   if (!body) {
     throw new Error('Word 文档主体为空，无法提取试卷内容。')
   }
 
-  const paragraphLines: string[] = []
+  // If this .docx was exported by this tool and unmodified in Word, restore exact lossless state
+  const restored = tryRestoreEmbeddedDocxState(entries, body, decoder, parser)
+  if (restored) {
+    return restored
+  }
+
+  const { numToAbstract, abstractLevels } = parseNumberingDefinitions(numberingXmlText)
+  const imageMap = parseDocxImageMap(entries, relsXmlText)
+  const counters = new Map<string, number>()
+
+  const inputLines: ParsedInputLine[] = []
   for (let i = 0; i < body.children.length; i += 1) {
     const child = body.children.item(i)
-    if (!child || child.localName !== 'p') continue
+    if (!child) continue
+
+    if (child.localName === 'tbl') {
+      const table = extractDocxTable(child, imageMap)
+      if (table) {
+        inputLines.push({
+          plainText: '[表格]',
+          richValue: serializeTableToHtml(table),
+          isTable: true,
+        })
+      }
+      continue
+    }
+
+    if (child.localName !== 'p') continue
 
     let prefix = ''
     const pPr = child.getElementsByTagNameNS(W_NS, 'pPr').item(0)
@@ -630,8 +1083,8 @@ export async function parseExamDocx(data: ArrayBuffer | Uint8Array): Promise<Exa
     if (numPr) {
       const numIdEl = numPr.getElementsByTagNameNS(W_NS, 'numId').item(0)
       const ilvlEl = numPr.getElementsByTagNameNS(W_NS, 'ilvl').item(0)
-      const numId = numIdEl?.getAttributeNS(W_NS, 'val') ?? numIdEl?.getAttribute('w:val')
-      const ilvl = ilvlEl?.getAttributeNS(W_NS, 'val') ?? ilvlEl?.getAttribute('w:val') ?? '0'
+      const numId = getWordAttr(numIdEl, 'val')
+      const ilvl = getWordAttr(ilvlEl, 'val') ?? '0'
       if (numId) {
         const absId = numToAbstract.get(numId)
         const def = absId ? abstractLevels.get(`${absId}:${ilvl}`) : undefined
@@ -643,14 +1096,20 @@ export async function parseExamDocx(data: ArrayBuffer | Uint8Array): Promise<Exa
       }
     }
 
-    const text = extractParagraphText(child)
-    const fullLine = `${prefix}${text}`.trim()
-    if (fullLine) {
-      paragraphLines.push(fullLine)
-    }
+    const block = extractParagraphBlock(child, imageMap, prefix)
+    const hasImage = block.runs.some((r) => r.type === 'image')
+    const plainText = runsToPlainText(block.runs).trim()
+    if (!plainText && !hasImage) continue
+
+    const richValue = richBlocksToHtml([block], { preferPlainText: true })
+    inputLines.push({
+      plainText: plainText || '[图片]',
+      richValue,
+      isTable: false,
+    })
   }
 
-  return parseExamText(paragraphLines.join('\n'))
+  return parseExamLines(inputLines)
 }
 
 interface PdfTextToken {

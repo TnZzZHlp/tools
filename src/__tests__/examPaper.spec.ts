@@ -6,9 +6,15 @@ import { describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
 
 import ExamPaperPreview from '@/components/exam-paper/ExamPaperPreview.vue'
+import ExamRichEditor from '@/components/exam-paper/ExamRichEditor.vue'
 import { tabIndicator, tabPanel } from '@/components/ui/tabs/styles'
-import { buildExamDocxBytes, buildExamDocumentXml } from '@/lib/exam-paper/docxBuilder'
-import { parseExamDocx, parseExamJson, parseExamText } from '@/lib/exam-paper/parser'
+import { buildExamDocxBytes, buildExamDocumentXml, EXAM_STATE_XML_PATH } from '@/lib/exam-paper/docxBuilder'
+import {
+  parseExamDocx,
+  parseExamJson,
+  parseExamRichHtml,
+  parseExamText,
+} from '@/lib/exam-paper/parser'
 import { createSampleExamDocument } from '@/lib/exam-paper/presets'
 import {
   buildRenderedParagraphs,
@@ -23,6 +29,12 @@ import {
   validateExamDocument,
 } from '@/lib/exam-paper/render'
 import {
+  hasRichContent,
+  parseRichTextBlocks,
+  richTextToPlainText,
+  sanitizeExamHtml,
+} from '@/lib/exam-paper/richText'
+import {
   createCompoundQuestion,
   createGroupChildQuestion,
   createQuestionGroup,
@@ -31,7 +43,7 @@ import {
   createSubQuestion,
   type ExamDocument,
 } from '@/lib/exam-paper/types'
-import { readZipEntries } from '@/lib/exam-paper/zip'
+import { createZipBytes, readZipEntries } from '@/lib/exam-paper/zip'
 import ExamPaperView from '@/views/ExamPaperView.vue'
 
 describe('exam-paper helpers & numbering', () => {
@@ -413,7 +425,9 @@ describe('ExamPaperView UX', () => {
 
       // Update paper title and question 1 stem, verify live preview updates
       await wrapper.get('#exam-title').setValue('单元测试专用试卷')
-      await wrapper.get('#focused-standard-stem').setValue('以下哪一项是正确的？（ ）')
+      const stemEditor = wrapper.findComponent(ExamRichEditor)
+      stemEditor.vm.$emit('update:modelValue', '以下哪一项是正确的？（ ）')
+      await nextTick()
       expect(wrapper.text()).toContain('单元测试专用试卷')
       expect(wrapper.text()).toContain('以下哪一项是正确的？（ ）')
 
@@ -482,5 +496,177 @@ describe('ExamPaperView UX', () => {
     expect(wrapper.text()).not.toContain('纯文本')
     expect(wrapper.text()).toContain('排版实时预览')
     expect(wrapper.text()).toContain(sample.title)
+  })
+})
+
+describe('exam-paper rich text formatting, paste sanitization, and docx round-trip', () => {
+  const TINY_PNG_DATA_URL =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+
+  it('sanitizes Word/WPS/web HTML keeping wavy underline, emphasis dot, colors, alignment, indent, images, and tables while dropping foreign fonts', () => {
+    const wordHtml = `
+      <p style="font-family: 'Microsoft YaHei'; font-size: 18pt; text-align: center; color: #000000; background-color: #ffffff;">
+        <span style="text-decoration: underline; text-underline: wave;">波浪线句子</span>与
+        <span style="text-emphasis: dot; -webkit-text-emphasis: dot;">加点</span>字，
+        <b style="color: #dc2626;">红字加粗</b>
+        <span style="background-color: #fef08a;">高亮</span>
+        H<sub>2</sub>O 与 x<sup>2</sup>
+      </p>
+      <p style="text-indent: 2em;">首行缩进材料段落<img src="${TINY_PNG_DATA_URL}" alt="示例图" width="80" height="40" /></p>
+      <table><tbody><tr><th>项目</th><th>数值</th></tr><tr><td>A</td><td>10</td></tr></tbody></table>
+    `
+
+    const cleaned = sanitizeExamHtml(wordHtml)
+    // Foreign font/size/default black/white bg stripped
+    expect(cleaned).not.toContain('Microsoft YaHei')
+    expect(cleaned).not.toContain('18pt')
+    expect(cleaned).not.toContain('#000000')
+    expect(cleaned).not.toContain('#ffffff')
+    // Semantic formatting preserved
+    expect(cleaned).toContain('data-underline="wave"')
+    expect(cleaned).toContain('data-emphasis="dot"')
+    expect(cleaned).toContain('<strong>')
+    expect(cleaned).toContain('#DC2626')
+    expect(cleaned).toContain('#FEF08A')
+    expect(cleaned).toContain('<sub>2</sub>')
+    expect(cleaned).toContain('<sup>2</sup>')
+    expect(cleaned).toContain('text-align: center')
+    expect(cleaned).toContain('data-indent="2"')
+    expect(cleaned).toContain(TINY_PNG_DATA_URL)
+    expect(cleaned).toContain('<table>')
+    expect(hasRichContent(`<p><img src="${TINY_PNG_DATA_URL}"></p>`)).toBe(true)
+    expect(richTextToPlainText(cleaned)).toContain('波浪线句子')
+    expect(parseRichTextBlocks(cleaned).length).toBe(3)
+  })
+
+  it('returns plain text when pasted HTML has no semantic formatting', () => {
+    const plainWordHtml = `<p style="font-family: SimSun; font-size: 10.5pt; color: rgb(0, 0, 0);">普通纯文本题目</p>`
+    expect(sanitizeExamHtml(plainWordHtml)).toBe('普通纯文本题目')
+  })
+
+  it('parses full pasted rich HTML exam preserving wavy underline, emphasis dot, options, and tables', () => {
+    const html = `
+      <p>语文测试卷</p>
+      <p>一、现代文阅读（每小题3分）</p>
+      <p>1.下列句子中<span style="text-emphasis: dot;">加点</span>词解释和<span style="text-decoration: underline wavy;">画波浪线</span>句分析正确的是（  ）</p>
+      <p>A.<u>选项一</u>正确</p>
+      <p>B.<b>选项二</b>正确</p>
+      <table><tbody><tr><th>朝代</th><th>作者</th></tr><tr><td>唐</td><td>杜甫</td></tr></tbody></table>
+    `
+    const parsed = parseExamRichHtml(html)
+    expect(parsed.title).toBe('语文测试卷')
+    expect(parsed.sections).toHaveLength(1)
+    const q1 = parsed.sections[0]?.items[0]
+    expect(q1?.kind).toBe('standard')
+    if (!q1 || q1.kind !== 'standard') throw new Error('Expected standard question')
+    expect(q1.stem).toContain('data-emphasis="dot"')
+    expect(q1.stem).toContain('data-underline="wave"')
+    expect(q1.stem).toContain('<table>')
+    expect(q1.options).toHaveLength(2)
+    expect(q1.options[0]?.text).toContain('<u>选项一</u>')
+    expect(q1.options[1]?.text).toContain('<strong>选项二</strong>')
+  })
+
+  it('exports rich formatting, images, and tables to OOXML docx and round-trips via parseExamDocx', async () => {
+    const richStem = sanitizeExamHtml(`
+      <p style="text-align: center;"><span data-underline="wave">波浪句</span>与<span data-emphasis="dot">着重</span>和<b>粗体</b>x<sup>2</sup><span style="color:#DC2626;">红</span><mark data-color="#FEF08A">亮</mark></p>
+      <p style="text-indent: 2em;">第二段带图<img src="${TINY_PNG_DATA_URL}" alt="图1" width="60" height="30"></p>
+      <table><tbody><tr><th>列1</th><th>列2</th></tr><tr><td>值1</td><td>值2</td></tr></tbody></table>
+    `)
+
+    const doc: ExamDocument = {
+      title: '富文本往返测试卷',
+      sections: [
+        createSection({
+          title: '综合题',
+          scoreMode: 'uniform',
+          scorePerQuestion: 5,
+          items: [
+            createStandardQuestion({
+              stem: richStem,
+              options: [{ label: 'A', text: '<p><span data-emphasis="dot">甲</span>选项</p>' }],
+            }),
+          ],
+        }),
+      ],
+    }
+
+    const xml = buildExamDocumentXml(doc)
+    expect(xml).toContain('<w:u w:val="wave"/>')
+    expect(xml).toContain('<w:em w:val="dot"/>')
+    expect(xml).toContain('<w:b/>')
+    expect(xml).toContain('<w:vertAlign w:val="superscript"/>')
+    expect(xml).toContain('<w:color w:val="DC2626"/>')
+    expect(xml).toContain('w:fill="FEF08A"')
+    expect(xml).toContain('<w:jc w:val="center"/>')
+    expect(xml).toContain('w:firstLineChars="200"')
+    expect(xml).toContain('<w:drawing>')
+    expect(xml).toContain('<w:tbl>')
+
+    // Full ZIP archive check + round-trip parseExamDocx
+    const bytes = buildExamDocxBytes(doc)
+    const entries = await readZipEntries(bytes)
+    expect(entries.has('word/media/image1.png')).toBe(true)
+
+    const reparsed = await parseExamDocx(bytes)
+    expect(reparsed.title).toBe('富文本往返测试卷')
+    const item = reparsed.sections[0]?.items[0]
+    expect(item?.kind).toBe('standard')
+    if (!item || item.kind !== 'standard') throw new Error('Expected standard question')
+    expect(item.stem).toContain('data-underline="wave"')
+    expect(item.stem).toContain('data-emphasis="dot"')
+    expect(item.stem).toContain('<strong>粗体</strong>')
+    expect(item.stem).toContain('<sup>2</sup>')
+    expect(item.stem).toContain('#DC2626')
+    expect(item.stem).toContain('#FEF08A')
+    expect(item.stem).toContain('data-indent="2"')
+    expect(item.stem).toContain('data:image/png;base64,')
+    expect(item.stem).toContain('<table>')
+    expect(item.options[0]?.text).toContain('data-emphasis="dot"')
+
+    // Preview renders rich markup safely
+    const preview = mount(ExamPaperPreview, {
+      props: { doc, errorCount: 0, warningCount: 0 },
+    })
+    expect(preview.html()).toContain('data-underline="wave"')
+    expect(preview.html()).toContain('data-emphasis="dot"')
+    expect(preview.html()).toContain('<table')
+    expect(preview.html()).toContain('<img')
+  })
+
+  it('losslessly restores exported docx template (including compound, group, scores, and tags) and respects external Word edits', async () => {
+    const sample = createSampleExamDocument()
+    const bytes = buildExamDocxBytes(sample)
+    const entries = await readZipEntries(bytes)
+    expect(entries.has(EXAM_STATE_XML_PATH)).toBe(true)
+
+    // 1. Re-importing the untouched exported docx restores exact structure and fields
+    const restored = await parseExamDocx(bytes)
+    expect(restored.title).toBe(sample.title)
+    expect(restored.sections.length).toBe(sample.sections.length)
+    expect(restored.sections.map((s) => ({ title: s.title, mode: s.scoreMode }))).toEqual(
+      sample.sections.map((s) => ({ title: s.title, mode: s.scoreMode })),
+    )
+    expect(renderExamPlainText(restored)).toBe(renderExamPlainText(sample))
+
+    // 2. Student-only export snapshot must NOT leak answers or analysis
+    const studentPrepared = prepareExamDocumentForExport(sample, { includeAnswers: false })
+    const studentBytes = buildExamDocxBytes(studentPrepared)
+    const studentEntries = await readZipEntries(studentBytes)
+    const studentStateXml = new TextDecoder('utf-8').decode(studentEntries.get(EXAM_STATE_XML_PATH))
+    expect(studentStateXml).not.toContain('【答案】')
+    const restoredStudent = await parseExamDocx(studentBytes)
+    expect(renderExamPlainText(restoredStudent)).not.toContain('【答案】')
+
+    // 3. If teacher edited the exported docx in Word/WPS, bodyHash mismatches and parser reads updated body XML
+    const docXml = new TextDecoder('utf-8').decode(entries.get('word/document.xml'))
+    const editedXml = docXml.replace(sample.title, '老师在Word里改过的新标题')
+    const repackEntries = Array.from(entries.entries()).map(([name, data]) => ({
+      name,
+      data: name === 'word/document.xml' ? editedXml : data,
+    }))
+    const editedDocxBytes = createZipBytes(repackEntries)
+    const reparsedEdited = await parseExamDocx(editedDocxBytes)
+    expect(reparsedEdited.title).toBe('老师在Word里改过的新标题')
   })
 })

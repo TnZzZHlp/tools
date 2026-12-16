@@ -17,6 +17,7 @@ import {
 } from 'lucide-vue-next'
 
 import ExamKnowledgeInput from './ExamKnowledgeInput.vue'
+import ExamRichEditor from './ExamRichEditor.vue'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -46,7 +47,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import { Textarea } from '@/components/ui/textarea'
 import { useExamPaperContext, type OptionContainer } from '@/composables/useExamPaperEditor'
 import { SECTION_PRESETS, type SectionPreset } from '@/lib/exam-paper/presets'
 import {
@@ -54,6 +54,7 @@ import {
   splitEmbeddedOptions,
   toChineseNumeral,
 } from '@/lib/exam-paper/render'
+import { hasRichContent } from '@/lib/exam-paper/richText'
 import {
   DIFFICULTY_LEVELS,
   type CompoundQuestionItem,
@@ -95,11 +96,16 @@ const MORE_SYMBOLS: Array<{ label: string; text: string; title: string }> = [
 
 const moreSymbolsOpen = ref(false)
 
-const standardStemRef = ref<unknown>(null)
-const compoundMotherStemRef = ref<unknown>(null)
-const subStemRef = ref<unknown>(null)
-const groupPassageRef = ref<unknown>(null)
-const groupChildStemRef = ref<unknown>(null)
+interface RichEditorHandle {
+  focus: () => void
+  insertText: (text: string) => void
+}
+
+const standardStemRef = ref<RichEditorHandle | null>(null)
+const compoundMotherStemRef = ref<RichEditorHandle | null>(null)
+const subStemRef = ref<RichEditorHandle | null>(null)
+const groupPassageRef = ref<RichEditorHandle | null>(null)
+const groupChildStemRef = ref<RichEditorHandle | null>(null)
 
 const sectionIndex = computed(() => {
   const sec = editor.activeSection.value
@@ -164,29 +170,18 @@ const groupChildEmbeddedOptions = computed(() => {
   return splitEmbeddedOptions(child.stem)
 })
 
-function resolveTextareaElement(target: unknown): HTMLTextAreaElement | null {
-  if (!target) return null
-  if (target instanceof HTMLTextAreaElement) return target
-  if (typeof target === 'object' && '$el' in target) {
-    const el = (target as { $el?: unknown }).$el
-    if (el instanceof HTMLTextAreaElement) return el
-  }
-  return null
-}
-
 watch(
   () => editor.focusStemTick.value,
   async () => {
     await nextTick()
     const item = editor.activeItem.value
-    const el =
+    const target =
       item?.kind === 'compound'
-        ? resolveTextareaElement(compoundMotherStemRef.value)
+        ? compoundMotherStemRef.value
         : item?.kind === 'group'
-          ? (resolveTextareaElement(groupChildStemRef.value) ??
-            resolveTextareaElement(groupPassageRef.value))
-          : resolveTextareaElement(standardStemRef.value)
-    el?.focus()
+          ? (groupChildStemRef.value ?? groupPassageRef.value)
+          : standardStemRef.value
+    target?.focus()
   },
 )
 
@@ -235,23 +230,14 @@ function parsePositiveScore(raw: string | number): number | undefined {
 function insertSymbolIntoText(
   currentValue: string,
   symbol: string,
-  refTarget: unknown,
+  refTarget: RichEditorHandle | null,
   applyValue: (next: string) => void,
 ) {
-  const el = resolveTextareaElement(refTarget)
-  if (!el) {
-    applyValue(currentValue + symbol)
+  if (refTarget) {
+    refTarget.insertText(symbol)
     return
   }
-  const start = el.selectionStart ?? currentValue.length
-  const end = el.selectionEnd ?? currentValue.length
-  const next = currentValue.slice(0, start) + symbol + currentValue.slice(end)
-  applyValue(next)
-  void nextTick(() => {
-    el.focus()
-    const cursorPos = start + symbol.length
-    el.setSelectionRange(cursorPos, cursorPos)
-  })
+  applyValue(currentValue + symbol)
 }
 
 function requestRemoveActiveItem(sectionId: string, itemId: string, hasContent: boolean, label: string) {
@@ -639,14 +625,13 @@ const GROUP_DELIMITER_OPTIONS: Array<{ value: GroupDelimiterStyle; label: string
               </Popover>
             </div>
           </div>
-          <Textarea
+          <ExamRichEditor
             id="focused-standard-stem"
             ref="standardStemRef"
             v-model="editor.activeItem.value.stem"
-            :rows="4"
-            :invalid="!editor.activeItem.value.stem.trim()"
-            class="min-h-28 bg-surface text-[15px] leading-relaxed"
-            placeholder="请在这里输入或粘贴题目内容…"
+            :invalid="!hasRichContent(editor.activeItem.value.stem)"
+            min-height-class="min-h-28"
+            placeholder="请在这里输入或粘贴题目内容（支持保留波浪线、着重号、加粗、上下标、图片、表格等格式）…"
           />
 
           <div
@@ -722,11 +707,12 @@ const GROUP_DELIMITER_OPTIONS: Array<{ value: GroupDelimiterStyle; label: string
                 class="h-9 w-12 shrink-0 bg-raised px-1.5 text-center font-mono text-[13px] font-medium"
                 aria-label="选项序号"
               />
-              <Input
+              <ExamRichEditor
                 v-model="opt.text"
-                class="h-9 min-w-0 flex-1 bg-raised px-3 text-[14px]"
-                :placeholder="`输入选项 ${opt.label} 内容`"
-                @keydown.enter.prevent="
+                mode="inline"
+                class="min-w-0 flex-1"
+                :placeholder="`输入或粘贴选项 ${opt.label} 内容`"
+                @enter="
                   editor.activeItem.value?.kind === 'standard' &&
                   onOptionEnterKey(editor.activeItem.value, optIdx)
                 "
@@ -822,11 +808,10 @@ const GROUP_DELIMITER_OPTIONS: Array<{ value: GroupDelimiterStyle; label: string
               </button>
             </div>
           </div>
-          <Textarea
+          <ExamRichEditor
             id="focused-standard-ans"
             v-model="editor.activeItem.value.answer"
-            :rows="1"
-            class="min-h-11 bg-raised text-[13px]"
+            min-height-class="min-h-11"
             placeholder="留空则不输出【答案】标签…"
           />
         </div>
@@ -907,11 +892,10 @@ const GROUP_DELIMITER_OPTIONS: Array<{ value: GroupDelimiterStyle; label: string
               添加解题步骤
             </Button>
           </div>
-          <Textarea
+          <ExamRichEditor
             id="focused-standard-ana"
             v-model="editor.activeItem.value.analysis"
-            :rows="2"
-            class="min-h-16 bg-raised text-[13px]"
+            min-height-class="min-h-16"
             placeholder="留空则不输出【解析】标签…"
           />
 
@@ -924,11 +908,18 @@ const GROUP_DELIMITER_OPTIONS: Array<{ value: GroupDelimiterStyle; label: string
               <Badge variant="outline" class="mt-2 shrink-0 font-mono text-[11px]">
                 步骤{{ stepIdx + 1 }}
               </Badge>
-              <Textarea
-                v-model="editor.activeItem.value.steps[stepIdx]"
-                :rows="1"
-                class="min-h-10 flex-1 bg-raised text-[13px]"
+              <ExamRichEditor
+                :model-value="editor.activeItem.value.steps[stepIdx] ?? ''"
+                mode="inline"
+                class="min-w-0 flex-1"
                 :placeholder="`输入【步骤${stepIdx + 1}】内容…`"
+                @update:model-value="
+                  (v) => {
+                    if (editor.activeItem.value?.kind === 'standard') {
+                      editor.activeItem.value.steps[stepIdx] = v
+                    }
+                  }
+                "
               />
               <Button
                 type="button"
@@ -1049,14 +1040,13 @@ const GROUP_DELIMITER_OPTIONS: Array<{ value: GroupDelimiterStyle; label: string
         <!-- Mother Stem -->
         <div class="space-y-1.5">
           <Label for="focused-compound-stem" class="text-[12px]">母题题干</Label>
-          <Textarea
+          <ExamRichEditor
             id="focused-compound-stem"
             ref="compoundMotherStemRef"
             v-model="editor.activeItem.value.stem"
-            :rows="2"
-            :invalid="!editor.activeItem.value.stem.trim()"
-            class="min-h-18 bg-surface text-[14px]"
-            placeholder="输入子母题公共题干或背景条件…"
+            :invalid="!hasRichContent(editor.activeItem.value.stem)"
+            min-height-class="min-h-20"
+            placeholder="输入或粘贴子母题公共题干或背景条件…"
           />
         </div>
 
@@ -1225,14 +1215,13 @@ const GROUP_DELIMITER_OPTIONS: Array<{ value: GroupDelimiterStyle; label: string
               <Label for="focused-sub-stem" class="text-[12px]">
                 子题（{{ editor.selectedSubQuestionIndex.value + 1 }}）题干
               </Label>
-              <Textarea
+              <ExamRichEditor
                 id="focused-sub-stem"
                 ref="subStemRef"
                 v-model="activeCompoundSub.stem"
-                :rows="2"
-                :invalid="!activeCompoundSub.stem.trim()"
-                class="min-h-16 bg-surface text-[13px]"
-                :placeholder="`输入第（${editor.selectedSubQuestionIndex.value + 1}）问内容…`"
+                :invalid="!hasRichContent(activeCompoundSub.stem)"
+                min-height-class="min-h-16"
+                :placeholder="`输入或粘贴第（${editor.selectedSubQuestionIndex.value + 1}）问内容…`"
               />
               <div
                 v-if="subEmbeddedOptions"
@@ -1281,13 +1270,12 @@ const GROUP_DELIMITER_OPTIONS: Array<{ value: GroupDelimiterStyle; label: string
                     v-model="opt.label"
                     class="h-8 w-11 shrink-0 bg-surface px-1.5 text-center font-mono text-[12px]"
                   />
-                  <Input
+                  <ExamRichEditor
                     v-model="opt.text"
-                    class="h-8 min-w-0 flex-1 bg-surface px-2.5 text-[13px]"
+                    mode="inline"
+                    class="min-w-0 flex-1"
                     :placeholder="`选项 ${opt.label}`"
-                    @keydown.enter.prevent="
-                      activeCompoundSub && onOptionEnterKey(activeCompoundSub, optIdx)
-                    "
+                    @enter="activeCompoundSub && onOptionEnterKey(activeCompoundSub, optIdx)"
                   />
                   <Button
                     type="button"
@@ -1333,11 +1321,10 @@ const GROUP_DELIMITER_OPTIONS: Array<{ value: GroupDelimiterStyle; label: string
                   </button>
                 </div>
               </div>
-              <Textarea
+              <ExamRichEditor
                 id="focused-sub-ans"
                 v-model="activeCompoundSub.answer"
-                :rows="1"
-                class="min-h-11 bg-surface text-[13px]"
+                min-height-class="min-h-11"
                 placeholder="输入该子题答案…"
               />
             </div>
@@ -1357,11 +1344,10 @@ const GROUP_DELIMITER_OPTIONS: Array<{ value: GroupDelimiterStyle; label: string
                   添加步骤
                 </Button>
               </div>
-              <Textarea
+              <ExamRichEditor
                 id="focused-sub-ana"
                 v-model="activeCompoundSub.analysis"
-                :rows="2"
-                class="min-h-14 bg-surface text-[13px]"
+                min-height-class="min-h-14"
                 placeholder="输入该子题解析…"
               />
 
@@ -1374,11 +1360,18 @@ const GROUP_DELIMITER_OPTIONS: Array<{ value: GroupDelimiterStyle; label: string
                   <Badge variant="outline" class="mt-2 shrink-0 font-mono text-[11px]">
                     步骤{{ stepIdx + 1 }}
                   </Badge>
-                  <Textarea
-                    v-model="activeCompoundSub.steps[stepIdx]"
-                    :rows="1"
-                    class="min-h-10 flex-1 bg-surface text-[13px]"
+                  <ExamRichEditor
+                    :model-value="activeCompoundSub.steps[stepIdx] ?? ''"
+                    mode="inline"
+                    class="min-w-0 flex-1"
                     :placeholder="`输入子题步骤${stepIdx + 1}…`"
+                    @update:model-value="
+                      (v) => {
+                        if (activeCompoundSub) {
+                          activeCompoundSub.steps[stepIdx] = v
+                        }
+                      }
+                    "
                   />
                   <Button
                     type="button"
@@ -1497,16 +1490,15 @@ const GROUP_DELIMITER_OPTIONS: Array<{ value: GroupDelimiterStyle; label: string
           <Label for="focused-group-passage" class="text-[12px]">
             题组题干内容（材料正文，必填）
           </Label>
-          <Textarea
+          <ExamRichEditor
             id="focused-group-passage"
             ref="groupPassageRef"
             v-model="editor.activeItem.value.passage"
-            :rows="3"
-            :invalid="!editor.activeItem.value.passage.trim()"
-            class="min-h-22 bg-surface text-[13px]"
-            placeholder="请输入阅读理解短文、完形填空材料或综合题共用材料（不能为空）…"
+            :invalid="!hasRichContent(editor.activeItem.value.passage)"
+            min-height-class="min-h-24"
+            placeholder="请输入或粘贴阅读理解短文、完形填空材料或综合题共用材料（不能为空）…"
           />
-          <p v-if="!editor.activeItem.value.passage.trim()" class="text-[12px] text-danger">
+          <p v-if="!hasRichContent(editor.activeItem.value.passage)" class="text-[12px] text-danger">
             题组题干内容不能为空（模板硬性要求）。
           </p>
         </div>
@@ -1671,14 +1663,13 @@ const GROUP_DELIMITER_OPTIONS: Array<{ value: GroupDelimiterStyle; label: string
             <!-- Child Stem -->
             <div class="space-y-1.5">
               <Label for="focused-gq-stem" class="text-[12px]">小题题干</Label>
-              <Textarea
+              <ExamRichEditor
                 id="focused-gq-stem"
                 ref="groupChildStemRef"
                 v-model="editor.activeGroupChild.value.stem"
-                :rows="2"
-                :invalid="!editor.activeGroupChild.value.stem.trim()"
-                class="min-h-16 bg-surface text-[13px]"
-                placeholder="输入题组小题题干…"
+                :invalid="!hasRichContent(editor.activeGroupChild.value.stem)"
+                min-height-class="min-h-16"
+                placeholder="输入或粘贴题组小题题干…"
               />
 
               <div
@@ -1736,11 +1727,12 @@ const GROUP_DELIMITER_OPTIONS: Array<{ value: GroupDelimiterStyle; label: string
                     v-model="opt.label"
                     class="h-8 w-11 shrink-0 bg-surface px-1.5 text-center font-mono text-[12px]"
                   />
-                  <Input
+                  <ExamRichEditor
                     v-model="opt.text"
-                    class="h-8 min-w-0 flex-1 bg-surface px-2.5 text-[13px]"
+                    mode="inline"
+                    class="min-w-0 flex-1"
                     :placeholder="`选项 ${opt.label}`"
-                    @keydown.enter.prevent="
+                    @enter="
                       editor.activeGroupChild.value &&
                       onOptionEnterKey(editor.activeGroupChild.value, optIdx)
                     "
@@ -1792,11 +1784,10 @@ const GROUP_DELIMITER_OPTIONS: Array<{ value: GroupDelimiterStyle; label: string
                   </button>
                 </div>
               </div>
-              <Textarea
+              <ExamRichEditor
                 id="focused-gq-ans"
                 v-model="editor.activeGroupChild.value.answer"
-                :rows="1"
-                class="min-h-11 bg-surface text-[13px]"
+                min-height-class="min-h-11"
                 placeholder="留空则不输出【答案】"
               />
             </div>
@@ -1818,11 +1809,10 @@ const GROUP_DELIMITER_OPTIONS: Array<{ value: GroupDelimiterStyle; label: string
                   添加步骤
                 </Button>
               </div>
-              <Textarea
+              <ExamRichEditor
                 id="focused-gq-ana"
                 v-model="editor.activeGroupChild.value.analysis"
-                :rows="2"
-                class="min-h-14 bg-surface text-[13px]"
+                min-height-class="min-h-14"
                 placeholder="留空则不输出【解析】"
               />
 
@@ -1835,11 +1825,18 @@ const GROUP_DELIMITER_OPTIONS: Array<{ value: GroupDelimiterStyle; label: string
                   <Badge variant="outline" class="mt-2 shrink-0 font-mono text-[11px]">
                     步骤{{ stepIdx + 1 }}
                   </Badge>
-                  <Textarea
-                    v-model="editor.activeGroupChild.value.steps[stepIdx]"
-                    :rows="1"
-                    class="min-h-10 flex-1 bg-surface text-[13px]"
+                  <ExamRichEditor
+                    :model-value="editor.activeGroupChild.value.steps[stepIdx] ?? ''"
+                    mode="inline"
+                    class="min-w-0 flex-1"
                     :placeholder="`输入【步骤${stepIdx + 1}】内容…`"
+                    @update:model-value="
+                      (v) => {
+                        if (editor.activeGroupChild.value) {
+                          editor.activeGroupChild.value.steps[stepIdx] = v
+                        }
+                      }
+                    "
                   />
                   <Button
                     type="button"

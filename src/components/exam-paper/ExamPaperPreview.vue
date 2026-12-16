@@ -5,6 +5,7 @@ import { FileText } from 'lucide-vue-next'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader } from '@/components/ui/card'
 import { buildRenderedParagraphs, type RenderedParagraph } from '@/lib/exam-paper/render'
+import { serializeRunsToHtml, serializeTableToHtml } from '@/lib/exam-paper/richText'
 import type { ExamDocument } from '@/lib/exam-paper/types'
 
 const props = withDefaults(
@@ -102,6 +103,16 @@ function prefixClass(p: RenderedParagraph): string {
   }
   return ''
 }
+function paragraphStyle(p: RenderedParagraph): Record<string, string> | undefined {
+  const style: Record<string, string> = {}
+  if (p.richAlign && p.richAlign !== 'left') {
+    style.textAlign = p.richAlign
+  }
+  if (p.richIndent && p.richIndent > 0 && p.prefix === undefined) {
+    style.textIndent = `${p.richIndent}em`
+  }
+  return Object.keys(style).length > 0 ? style : undefined
+}
 </script>
 
 <template>
@@ -138,23 +149,37 @@ function prefixClass(p: RenderedParagraph): string {
       >
         <div
           ref="paperContainerRef"
-          class="mx-auto max-w-[40rem] rounded-control border border-line bg-raised px-4 py-5 font-['SimSun','Songti_SC','Noto_Serif_SC',serif] break-words whitespace-pre-wrap sm:px-6 sm:py-6"
+          class="exam-rich-content mx-auto max-w-[40rem] rounded-control border border-line bg-raised px-4 py-5 font-['SimSun','Songti_SC','Noto_Serif_SC',serif] break-words whitespace-pre-wrap sm:px-6 sm:py-6"
         >
-          <p
-            v-for="(paragraph, index) in paragraphs"
-            :key="`${index}-${paragraph.role}`"
-            :data-preview-active="isParagraphActive(paragraph) ? 'true' : undefined"
-            :class="paragraphClass(paragraph)"
-            @click="handleParagraphClick(paragraph)"
-          >
-            <template v-if="paragraph.prefix !== undefined && paragraph.body !== undefined">
-              <span :class="prefixClass(paragraph)">{{ paragraph.prefix }}</span>
-              <span>{{ paragraph.body }}</span>
-            </template>
-            <template v-else>
-              {{ paragraph.text }}
-            </template>
-          </p>
+          <template v-for="(paragraph, index) in paragraphs" :key="`${index}-${paragraph.role}`">
+            <div
+              v-if="paragraph.richTable"
+              :data-preview-active="isParagraphActive(paragraph) ? 'true' : undefined"
+              :class="paragraphClass(paragraph)"
+              class="whitespace-normal"
+              @click="handleParagraphClick(paragraph)"
+              v-html="serializeTableToHtml(paragraph.richTable)"
+            />
+            <p
+              v-else
+              :data-preview-active="isParagraphActive(paragraph) ? 'true' : undefined"
+              :class="paragraphClass(paragraph)"
+              :style="paragraphStyle(paragraph)"
+              @click="handleParagraphClick(paragraph)"
+            >
+              <template v-if="paragraph.prefix !== undefined && paragraph.body !== undefined">
+                <span :class="prefixClass(paragraph)">{{ paragraph.prefix }}</span>
+                <span v-if="paragraph.richRuns" v-html="serializeRunsToHtml(paragraph.richRuns)" />
+                <span v-else>{{ paragraph.body }}</span>
+              </template>
+              <template v-else-if="paragraph.richRuns">
+                <span v-html="serializeRunsToHtml(paragraph.richRuns)" />
+              </template>
+              <template v-else>
+                {{ paragraph.text }}
+              </template>
+            </p>
+          </template>
         </div>
       </div>
     </CardContent>
