@@ -31,7 +31,7 @@ function displayPage() {
 }
 function measure() {
   if (!viewport.value || !article.value) return
-  const lastBlock = blocks.value.at(-1)
+  const lastBlock = blocks.value[blocks.value.length - 1]
   const end = lastBlock ? rangeAt(lastBlock.start + lastBlock.text.trimEnd().length - 1) : null
   pages.value =
     props.paged && end

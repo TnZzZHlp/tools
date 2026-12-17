@@ -66,8 +66,10 @@ async function load(refresh = false) {
       result.items.length &&
       !result.items.some((item) => item.id === props.chapterId)
     ) {
-      if (props.chapterNo < result.items[0]!.chapter_no) high = page.value - 1
-      else if (props.chapterNo > result.items.at(-1)!.chapter_no) low = page.value + 1
+      const firstItem = result.items[0]
+      const lastItem = result.items[result.items.length - 1]
+      if (firstItem && props.chapterNo < firstItem.chapter_no) high = page.value - 1
+      else if (lastItem && props.chapterNo > lastItem.chapter_no) low = page.value + 1
       else break
       if (low > high) break
       page.value = Math.floor((low + high) / 2)
