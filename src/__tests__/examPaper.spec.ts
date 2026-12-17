@@ -1,6 +1,3 @@
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
-
 import { mount } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
@@ -401,11 +398,6 @@ describe('ExamPaperView UX', () => {
     const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
     Object.defineProperty(URL, 'createObjectURL', { value: createObjectURLSpy, configurable: true })
     Object.defineProperty(URL, 'revokeObjectURL', { value: revokeObjectURLSpy, configurable: true })
-
-    const routerSource = readFileSync(resolve(process.cwd(), 'src/router/index.ts'), 'utf8')
-    expect(routerSource).toMatch(
-      /path:\s*'\/tools\/exam-paper'[^}]*?meta:\s*\{[^}]*fullscreen:\s*true[^}]*\}/,
-    )
 
     const wrapper = mount(ExamPaperView, {
       attachTo: document.body,
@@ -844,7 +836,7 @@ describe('exam-paper paste single or multiple questions recognition & append', (
     expect(editor.doc.value.sections[0]?.items.length).toBe(1)
   })
 
-  it('detects mobile devices and intercepts /tools/exam-paper to /desktop-only on mobile', async () => {
+  it('detects mobile devices and routes removed company tools & unknown paths to 404', async () => {
     expect(
       isMobileDevice({
         userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148',
@@ -858,24 +850,14 @@ describe('exam-paper paste single or multiple questions recognition & append', (
       }),
     ).toBe(false)
 
-    const uaSpy = vi
-      .spyOn(window.navigator, 'userAgent', 'get')
-      .mockReturnValue(
-        'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148',
-      )
+    await router.push('/tools/exam-paper')
+    await router.isReady()
+    expect(router.currentRoute.value.name).toBe('not-found')
 
-    try {
-      await router.push('/tools/exam-paper')
-      await router.isReady()
-      expect(router.currentRoute.value.name).toBe('desktop-only')
-      expect(router.currentRoute.value.query.from).toBe('/tools/exam-paper')
-    } finally {
-      uaSpy.mockRestore()
-    }
+    await router.push('/tools/answer-sheet')
+    expect(router.currentRoute.value.name).toBe('not-found')
 
-    // On desktop, navigating to /desktop-only?from=/tools/exam-paper redirects back to /tools/exam-paper
-    await router.push('/')
-    await router.push('/desktop-only?from=/tools/exam-paper')
-    expect(router.currentRoute.value.path).toBe('/tools/exam-paper')
+    await router.push('/non-existent-route')
+    expect(router.currentRoute.value.name).toBe('not-found')
   })
 })

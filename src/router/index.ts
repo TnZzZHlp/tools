@@ -65,22 +65,10 @@ const router = createRouter({
       component: () => import('@/views/CompanyToolsView.vue'),
     },
     {
-      path: '/tools/exam-paper',
-      name: 'exam-paper-generator',
-      meta: { fullscreen: true, desktopOnly: true },
-      component: () => import('@/views/ExamPaperView.vue'),
-    },
-    {
       path: '/desktop-only',
       name: 'desktop-only',
       meta: { fullscreen: true },
       component: () => import('@/views/DesktopOnlyView.vue'),
-    },
-    {
-      path: '/tools/answer-sheet',
-      name: 'answer-sheet',
-      meta: { fullscreen: true },
-      component: () => import('@/views/AnswerSheetView.vue'),
     },
     {
       path: '/tools/barcode-generator',
@@ -118,6 +106,11 @@ const router = createRouter({
       name: 'novel-reader',
       meta: { fullscreen: true },
       component: () => import('@/views/NovelReaderView.vue'),
+    },
+    {
+      path: '/:pathMatch(.*)*',
+      name: 'not-found',
+      component: () => import('@/views/NotFoundView.vue'),
     },
   ],
 })

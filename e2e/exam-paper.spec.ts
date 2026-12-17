@@ -27,7 +27,8 @@ async function pasteRichHtml(target: Locator, html: string, plainText = '') {
   )
 }
 
-test.describe('Exam Paper Tool End-to-End', () => {
+// /tools/exam-paper 已从路由移除，保留用例以便后续重新挂载路由时恢复启用
+test.describe.skip('Exam Paper Tool End-to-End', () => {
   test.beforeEach(async ({ page }) => {
     await page.goto('/tools/exam-paper')
     await page.evaluate(() => localStorage.clear())
@@ -387,7 +388,7 @@ test.describe('Exam Paper Tool End-to-End', () => {
   })
 })
 
-test.describe('Exam Paper Mobile Route Guard', () => {
+test.describe.skip('Exam Paper Mobile Route Guard', () => {
   test('8. 手机设备访问 /tools/exam-paper 自动跳转到电脑端提示页，电脑端访问提示页自动跳回', async ({
     browser,
     page,
