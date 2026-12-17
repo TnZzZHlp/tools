@@ -25,7 +25,7 @@ const props = withDefaults(
 )
 
 const emit = defineEmits<{
-  select: [payload: { sectionId?: string; itemId?: string; childId?: string }]
+  select: [payload: { target?: 'title'; sectionId?: string; itemId?: string; childId?: string }]
 }>()
 
 const paperContainerRef = ref<HTMLElement | null>(null)
@@ -46,6 +46,10 @@ function isParagraphActive(p: RenderedParagraph): boolean {
 }
 
 function handleParagraphClick(p: RenderedParagraph) {
+  if (p.role === 'title') {
+    emit('select', { target: 'title' })
+    return
+  }
   if (!p.sectionId && !p.itemId) return
   emit('select', {
     sectionId: p.sectionId,
@@ -67,14 +71,14 @@ watch(
 
 function paragraphClass(p: RenderedParagraph): string {
   const baseInteractive =
-    p.sectionId || p.itemId
+    p.role === 'title' || p.sectionId || p.itemId
       ? 'cursor-pointer rounded-[4px] transition-colors hover:bg-control/50'
       : ''
   const activeStyle = isParagraphActive(p) ? 'border-l-2 border-accent bg-surface pl-2.5 -ml-3' : ''
 
   switch (p.role) {
     case 'title':
-      return `mb-3 text-center text-[17px] leading-[1.65] font-bold text-ink ${baseInteractive}`
+      return `mb-3 px-2 py-1 text-center text-[17px] leading-[1.65] font-bold text-ink ${baseInteractive}`
     case 'section-header':
       return `mt-3.5 mb-1 text-left text-[14.5px] leading-[1.65] font-bold text-ink ${baseInteractive} ${activeStyle}`
     case 'group-delimiter':
@@ -165,6 +169,7 @@ function paragraphStyle(p: RenderedParagraph): Record<string, string> | undefine
               :data-preview-active="isParagraphActive(paragraph) ? 'true' : undefined"
               :class="paragraphClass(paragraph)"
               :style="paragraphStyle(paragraph)"
+              :title="paragraph.role === 'title' ? '点击修改试卷标题' : undefined"
               @click="handleParagraphClick(paragraph)"
             >
               <template v-if="paragraph.prefix !== undefined && paragraph.body !== undefined">

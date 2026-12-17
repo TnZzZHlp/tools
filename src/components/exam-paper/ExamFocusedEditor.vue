@@ -320,6 +320,7 @@ const GROUP_DELIMITER_OPTIONS: Array<{ value: GroupDelimiterStyle; label: string
       class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line bg-surface px-3.5 py-2.5"
     >
       <div class="flex min-w-0 flex-1 items-center gap-2">
+        <span class="hidden shrink-0 text-[12px] font-medium text-ink-muted sm:inline">大题标题</span>
         <Badge variant="neutral" class="shrink-0 font-semibold">
           {{ toChineseNumeral(sectionIndex + 1) }}、
         </Badge>
@@ -327,8 +328,8 @@ const GROUP_DELIMITER_OPTIONS: Array<{ value: GroupDelimiterStyle; label: string
           :model-value="editor.activeSection.value.title"
           :invalid="!editor.activeSection.value.title.trim()"
           class="h-8 min-w-28 max-w-44 px-2.5 text-[13px] font-medium"
-          placeholder="大题名称"
-          aria-label="当前大题名称"
+          placeholder="大题标题，如：选择题"
+          aria-label="当前大题标题"
           @update:model-value="
             (v) =>
               editor.activeSection.value &&

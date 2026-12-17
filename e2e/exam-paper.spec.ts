@@ -359,10 +359,36 @@ test.describe('Exam Paper Tool End-to-End', () => {
     await expect(page.getByText('共 2 题')).toBeVisible()
     await expect(preview).not.toContainText('请简述光合作用暗反应阶段的主要过程。')
   })
+
+  test('7. 标题设置清晰可见：带显式试卷标题/大题标题标签、点击预览标题聚焦编辑、导出弹窗支持快速核对修改', async ({
+    page,
+  }) => {
+    await expect(page.getByText('试卷标题', { exact: true })).toBeVisible()
+    await expect(page.getByText('大题标题', { exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: '待命名' })).toBeVisible()
+
+    // 点击右侧预览中的试卷标题，自动聚焦到顶部 #exam-title 输入框
+    const previewTitle = page.locator('.exam-rich-content p[title="点击修改试卷标题"]')
+    await expect(previewTitle).toHaveText('未命名试卷')
+    await previewTitle.click()
+    await expect(page.locator('#exam-title')).toBeFocused()
+
+    await page.locator('#exam-title').fill('2026年秋季数学月考卷')
+    await expect(page.getByRole('button', { name: '待命名' })).toBeHidden()
+    await expect(previewTitle).toHaveText('2026年秋季数学月考卷')
+
+    // 打开下载 Word 弹窗，可在弹窗内直接确认或修改标题并实时同步文件名
+    await page.getByRole('button', { name: '下载 Word 试卷' }).click()
+    const exportTitleInput = page.locator('#export-exam-title')
+    await expect(exportTitleInput).toHaveValue('2026年秋季数学月考卷')
+    await exportTitleInput.fill('2026年秋季高一数学月考卷')
+    await expect(page.getByRole('dialog')).toContainText('2026年秋季高一数学月考卷.docx')
+    await expect(page.locator('#exam-title')).toHaveValue('2026年秋季高一数学月考卷')
+  })
 })
 
 test.describe('Exam Paper Mobile Route Guard', () => {
-  test('7. 手机设备访问 /tools/exam-paper 自动跳转到电脑端提示页，电脑端访问提示页自动跳回', async ({
+  test('8. 手机设备访问 /tools/exam-paper 自动跳转到电脑端提示页，电脑端访问提示页自动跳回', async ({
     browser,
     page,
   }) => {

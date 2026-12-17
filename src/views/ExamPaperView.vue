@@ -16,6 +16,7 @@ import {
   Monitor,
   Moon,
   MoreHorizontal,
+  Pencil,
   RotateCcw,
   SlidersHorizontal,
   Sparkles,
@@ -121,6 +122,18 @@ const advancedDialogOpen = ref(false)
 const exportDialogOpen = ref(false)
 const showPreview = ref(true)
 const exporting = ref(false)
+
+const isDefaultOrEmptyTitle = computed(() => {
+  const trimmed = editor.doc.value.title.trim()
+  return trimmed.length === 0 || trimmed === '未命名试卷'
+})
+
+function focusExamTitleInput() {
+  const inputEl = document.getElementById('exam-title') as HTMLInputElement | null
+  if (!inputEl) return
+  inputEl.focus()
+  inputEl.select()
+}
 
 type ExportVariant = 'student' | 'teacher' | 'both'
 const exportVariant = ref<ExportVariant>('student')
@@ -350,7 +363,17 @@ function handleIssueClick(issue: ValidationIssue) {
   mobileTab.value = 'edit'
 }
 
-function handlePreviewSelect(payload: { sectionId?: string; itemId?: string; childId?: string }) {
+function handlePreviewSelect(payload: {
+  target?: 'title'
+  sectionId?: string
+  itemId?: string
+  childId?: string
+}) {
+  if (payload.target === 'title') {
+    mobileTab.value = 'edit'
+    focusExamTitleInput()
+    return
+  }
   if (payload.sectionId && payload.itemId) {
     editor.selectItem(payload.sectionId, payload.itemId, payload.childId)
   } else if (payload.sectionId) {
@@ -389,15 +412,38 @@ function handlePreviewSelect(payload: { sectionId?: string; itemId?: string; chi
           目录
         </Button>
 
-        <Input
-          id="exam-title"
-          :model-value="editor.doc.value.title"
-          :invalid="!editor.doc.value.title.trim()"
-          class="h-9 min-w-48 flex-1 text-[15px] font-semibold sm:max-w-sm lg:max-w-md"
-          placeholder="请输入试卷名称，例如：2026年春季期末考试卷"
-          aria-label="试卷名称"
-          @update:model-value="(v) => editor.setTitle(String(v))"
-        />
+        <div
+          class="flex min-w-56 flex-1 items-center gap-1.5 rounded-control border border-line bg-surface pl-2.5 pr-1 py-0.5 sm:max-w-md lg:max-w-lg"
+          :class="!editor.doc.value.title.trim() && 'border-danger'"
+        >
+          <label
+            for="exam-title"
+            class="inline-flex shrink-0 cursor-pointer items-center gap-1 text-[12px] font-medium text-ink-muted select-none"
+            title="此标题将显示在 Word 试卷顶部并作为默认文件名"
+          >
+            <Pencil class="size-3.5 text-ink-faint" aria-hidden="true" />
+            <span>试卷标题</span>
+          </label>
+          <span class="h-4 w-px shrink-0 bg-line" aria-hidden="true" />
+          <Input
+            id="exam-title"
+            :model-value="editor.doc.value.title"
+            :invalid="!editor.doc.value.title.trim()"
+            class="h-8 min-w-0 flex-1 border-0 bg-transparent px-1.5 text-[14px] font-semibold shadow-none focus-visible:ring-0"
+            placeholder="请输入试卷标题，例如：2026年春季期末考试卷"
+            aria-label="试卷标题"
+            @update:model-value="(v) => editor.setTitle(String(v))"
+          />
+          <button
+            v-if="isDefaultOrEmptyTitle"
+            type="button"
+            class="shrink-0 rounded-[6px] bg-control px-1.5 py-0.5 text-[11px] font-medium text-ink-muted transition-colors hover:text-ink"
+            title="点击立即修改试卷标题"
+            @click="focusExamTitleInput"
+          >
+            {{ editor.doc.value.title.trim() ? '待命名' : '必填' }}
+          </button>
+        </div>
 
         <!-- Score & Question Count Summary -->
         <div class="hidden items-center gap-1.5 text-[13px] md:flex">
@@ -674,6 +720,21 @@ function handlePreviewSelect(payload: { sectionId?: string; itemId?: string; chi
             </div>
           </AlertDescription>
         </Alert>
+
+        <!-- Paper Title Quick Check / Edit -->
+        <div class="space-y-1.5">
+          <label for="export-exam-title" class="block text-[13px] font-medium text-ink">
+            试卷标题（显示在试卷顶部并作为文件名）
+          </label>
+          <Input
+            id="export-exam-title"
+            :model-value="editor.doc.value.title"
+            :invalid="!editor.doc.value.title.trim()"
+            class="h-9 text-[14px] font-medium"
+            placeholder="请输入试卷标题，例如：2026年春季期末考试卷"
+            @update:model-value="(v) => editor.setTitle(String(v))"
+          />
+        </div>
 
         <!-- Version Selection -->
         <div class="space-y-2">
