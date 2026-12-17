@@ -6,6 +6,7 @@ import {
   ArrowRight,
   ArrowUp,
   ChevronDown,
+  ClipboardPaste,
   Copy,
   FolderPlus,
   Layers,
@@ -62,6 +63,10 @@ import {
   type GroupDelimiterStyle,
   type SectionScoreMode,
 } from '@/lib/exam-paper/types'
+
+const emit = defineEmits<{
+  openPaste: []
+}>()
 
 const editor = useExamPaperContext()
 
@@ -364,6 +369,18 @@ const GROUP_DELIMITER_OPTIONS: Array<{ value: GroupDelimiterStyle; label: string
       </div>
 
       <div class="flex shrink-0 items-center gap-1.5">
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          class="min-h-8 px-2.5 text-[12px]"
+          title="粘贴 1 道或多道题目自动识别并追加到当前大题"
+          @click="emit('openPaste')"
+        >
+          <ClipboardPaste class="size-3.5" />
+          <span>粘贴识题</span>
+        </Button>
+
         <DropdownMenu>
           <DropdownMenuTrigger as-child>
             <Button type="button" variant="ghost" size="sm" class="min-h-8 px-2.5 text-[12px] text-ink-muted">
@@ -420,6 +437,16 @@ const GROUP_DELIMITER_OPTIONS: Array<{ value: GroupDelimiterStyle; label: string
           >
             <Plus class="size-4" />
             添加普通题
+          </Button>
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            class="min-h-9 px-3.5 text-[13px]"
+            @click="emit('openPaste')"
+          >
+            <ClipboardPaste class="size-4" />
+            粘贴识别题目
           </Button>
           <Button
             type="button"

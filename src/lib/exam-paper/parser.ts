@@ -6,6 +6,7 @@ import {
 import { normalizeKnowledgePoints } from './render'
 import {
   examValueToEditorHtml,
+  hasRichContent,
   isNeutralBackgroundColor,
   isNeutralTextColor,
   isRichTextHtml,
@@ -39,6 +40,7 @@ import {
   type GroupDelimiterStyle,
   type QuestionGroupItem,
   type QuestionOption,
+  type SectionItem,
   type SectionScoreMode,
   type StandardQuestionItem,
   type SubQuestion,
@@ -81,7 +83,7 @@ function appendStemLine(existing: string, line: string): string {
 }
 
 function parseOptionSegment(segment: string): QuestionOption | null {
-  const match = segment.match(/^([A-H])\s*[.．、)\]]\s*(.*)$/)
+  const match = segment.match(/^([A-H])\s*[.．、)）\]]\s*(.*)$/)
   if (!match) return null
   return {
     label: match[1] ?? 'A',
@@ -94,10 +96,10 @@ function parseOptionsFromLine(line: string): {
   countOnLine: number
 } | null {
   const trimmed = line.trim()
-  if (!/^[A-H]\s*[.．、]/.test(trimmed)) return null
+  if (!/^[A-H]\s*[.．、)）\]]/.test(trimmed)) return null
 
   const segments = trimmed
-    .split(/(?:\t+|\s{2,})(?=[A-H]\s*[.．、])|\s+(?=[B-H]\s*[.．、])/)
+    .split(/(?:\t+|\s{2,})(?=[A-H]\s*[.．、)）\]])|\s+(?=[B-H]\s*[.．、)）\]])/)
     .map((part) => part.trim())
     .filter((part) => part.length > 0)
 
@@ -233,7 +235,7 @@ function parseScorePrefixWithRich(
   plainBody: string,
   richBody: string,
 ): { score?: number; stem: string } {
-  const match = plainBody.match(/^([（(]\s*本题\s*(\d+(?:\.\d+)?)\s*分\s*[)）]\s*)(.*)$/)
+  const match = plainBody.match(/^([（(]\s*(?:本题\s*)?(\d+(?:\.\d+)?)\s*分\s*[)）]\s*)(.*)$/)
   if (!match?.[1]) return { stem: richBody }
   const score = Number(match[2])
   return {
@@ -242,10 +244,38 @@ function parseScorePrefixWithRich(
   }
 }
 
-function parseExamLines(inputLines: ParsedInputLine[]): ExamDocument {
+function splitInlineOptionsFromPlainStem(
+  rawStem: string,
+): { stem: string; options: QuestionOption[] } | null {
+  if (!rawStem || isRichTextHtml(rawStem)) return null
+  const optionStartMatch = rawStem.match(/\s+(A\s*[.．、)）\]][\s\S]+)$/)
+  if (!optionStartMatch?.[1] || optionStartMatch.index === undefined) return null
+  const stem = rawStem.slice(0, optionStartMatch.index).trim()
+  if (!stem) return null
+  const parsed = parseOptionsFromLine(optionStartMatch[1].trim())
+  if (!parsed || parsed.options.length < 2) return null
+  for (let i = 0; i < parsed.options.length; i += 1) {
+    const expected = String.fromCharCode(65 + i)
+    if (parsed.options[i]?.label !== expected) return null
+  }
+  return { stem, options: parsed.options }
+}
+
+interface ParseExamLinesResult {
+  doc: ExamDocument
+  hasExplicitSections: boolean
+}
+
+function parseExamLinesWithMeta(
+  inputLines: ParsedInputLine[],
+  options: { snippetMode?: boolean } = {},
+): ParseExamLinesResult {
+  const snippetMode = options.snippetMode ?? false
   let title = ''
   const sections: ExamSection[] = []
   const sectionTotalScores = new Map<string, number>()
+  let hasExplicitSections = false
+  let sawBlankLine = false
 
   let currentSection: ExamSection | null = null
   let currentGroup: QuestionGroupItem | null = null
@@ -265,9 +295,23 @@ function parseExamLines(inputLines: ParsedInputLine[]): ExamDocument {
   for (const item of inputLines) {
     const line = item.plainText.trim()
     const richLine = item.richValue
-    if (!line && !item.isTable) continue
+    if (!line && !item.isTable) {
+      sawBlankLine = true
+      continue
+    }
+    const precededByBlankLine = sawBlankLine
+    sawBlankLine = false
 
     if (item.isTable) {
+      if (snippetMode && !currentQuestion && !currentGroup) {
+        const section = ensureSection()
+        const q = createStandardQuestion({ stem: richLine })
+        section.items.push(q)
+        currentQuestion = q
+        activeSubIndex = -1
+        tagMode = 'stem'
+        continue
+      }
       if (currentQuestion) {
         if ('subQuestions' in currentQuestion) {
           const sub = activeSubIndex >= 0 ? currentQuestion.subQuestions[activeSubIndex] : undefined
@@ -309,12 +353,13 @@ function parseExamLines(inputLines: ParsedInputLine[]): ExamDocument {
       continue
     }
 
-    if (isPageArtifactOrPreambleBoilerplate(line, currentSection === null)) {
+    if (isPageArtifactOrPreambleBoilerplate(line, !snippetMode && currentSection === null)) {
       continue
     }
 
     const sectionHeader = parseSectionHeader(line)
     if (sectionHeader) {
+      hasExplicitSections = true
       currentSection = createSection({
         title: sectionHeader.title,
         scoreMode: sectionHeader.scoreMode,
@@ -331,7 +376,7 @@ function parseExamLines(inputLines: ParsedInputLine[]): ExamDocument {
       continue
     }
 
-    if (!currentSection) {
+    if (!snippetMode && !currentSection) {
       const maybeQuestion = /^(\d+)\s*([.．、])\s*(.*)$/.test(line)
       const maybeGroup = parseGroupDelimiter(line) !== null
       if (!maybeQuestion && !maybeGroup) {
@@ -370,8 +415,10 @@ function parseExamLines(inputLines: ParsedInputLine[]): ExamDocument {
       }
     }
 
-    // Numbered question: 1．... or 1. ... or 1、...
-    const qMatch = line.match(/^(\d+\s*[.．、]\s*)(.*)$/)
+    // Numbered question: 1．... or 1. ... or 1、... or 第1题...
+    const qMatch =
+      line.match(/^(\d+\s*[.．、]\s*)(.*)$/) ??
+      (snippetMode ? line.match(/^(第\s*\d+\s*题\s*[.．、:：]?\s*)(.*)$/) : null)
     if (qMatch?.[1]) {
       const plainBody = (qMatch[2] ?? '').trim()
       const richBody = stripLeadingPrefixFromRichValue(richLine, qMatch[1].length)
@@ -447,7 +494,7 @@ function parseExamLines(inputLines: ParsedInputLine[]): ExamDocument {
 
     // Question tags
     if (currentQuestion) {
-      const diffMatch = line.match(/^【难度】\s*(.*)$/)
+      const diffMatch = line.match(/^(?:【难度】|难度\s*[：:])\s*(.*)$/)
       if (diffMatch) {
         tagMode = 'difficulty'
         const rawDiff = (diffMatch[1] ?? '').trim()
@@ -459,7 +506,7 @@ function parseExamLines(inputLines: ParsedInputLine[]): ExamDocument {
         continue
       }
 
-      const kpMatch = line.match(/^【知识点】\s*(.*)$/)
+      const kpMatch = line.match(/^(?:【知识点】|知识点\s*[：:]|考点\s*[：:])\s*(.*)$/)
       if (kpMatch) {
         tagMode = 'knowledge'
         const rawKp = (kpMatch[1] ?? '').trim()
@@ -471,7 +518,7 @@ function parseExamLines(inputLines: ParsedInputLine[]): ExamDocument {
         continue
       }
 
-      const ansMatch = line.match(/^(【答案】\s*)(.*)$/)
+      const ansMatch = line.match(/^((?:【(?:参考)?答案】|(?:参考)?答案\s*[：:])\s*)(.*)$/)
       if (ansMatch?.[1]) {
         tagMode = 'answer'
         activeSubIndex = -1
@@ -483,7 +530,7 @@ function parseExamLines(inputLines: ParsedInputLine[]): ExamDocument {
         continue
       }
 
-      const anaMatch = line.match(/^(【解析】\s*)(.*)$/)
+      const anaMatch = line.match(/^((?:【(?:题目)?解析】|(?:题目)?解析\s*[：:]|详解\s*[：:])\s*)(.*)$/)
       if (anaMatch?.[1]) {
         tagMode = 'analysis'
         activeSubIndex = -1
@@ -517,7 +564,7 @@ function parseExamLines(inputLines: ParsedInputLine[]): ExamDocument {
           const resolvedOptions =
             parsedOptions.countOnLine === 1 && isRichTextHtml(richLine)
               ? (() => {
-                  const optPrefixMatch = line.match(/^([A-H]\s*[.．、)\]]\s*)/)
+                  const optPrefixMatch = line.match(/^([A-H]\s*[.．、)）\]]\s*)/)
                   const firstOpt = parsedOptions.options[0]
                   if (optPrefixMatch?.[1] && firstOpt) {
                     return [
@@ -541,6 +588,32 @@ function parseExamLines(inputLines: ParsedInputLine[]): ExamDocument {
             currentQuestion.options.push(...resolvedOptions)
             continue
           }
+        }
+      }
+
+      // In snippet mode, detect unnumbered question boundaries
+      if (snippetMode && !currentGroup) {
+        const hasChoiceOptions =
+          !('subQuestions' in currentQuestion) && currentQuestion.options.length >= 2
+        const shouldStartNextQuestion =
+          precededByBlankLine ||
+          (tagMode === 'stem' && hasChoiceOptions) ||
+          (tagMode === 'answer' &&
+            hasChoiceOptions &&
+            !('subQuestions' in currentQuestion) &&
+            hasRichContent(currentQuestion.answer))
+
+        if (shouldStartNextQuestion) {
+          const { score, stem } = parseScorePrefixWithRich(line, richLine)
+          if (score !== undefined && section.scoreMode === 'none') {
+            section.scoreMode = 'per-question'
+          }
+          const q = createStandardQuestion({ stem, score })
+          section.items.push(q)
+          currentQuestion = q
+          activeSubIndex = -1
+          tagMode = 'stem'
+          continue
         }
       }
 
@@ -580,10 +653,46 @@ function parseExamLines(inputLines: ParsedInputLine[]): ExamDocument {
     // Group passage lines before the first child question
     if (currentGroup && currentGroup.questions.length === 0) {
       currentGroup.passage = appendLine(currentGroup.passage, richLine)
+      continue
+    }
+
+    // In snippet mode, an unnumbered first line starts a standard question directly
+    if (snippetMode && !currentGroup) {
+      const { score, stem } = parseScorePrefixWithRich(line, richLine)
+      if (score !== undefined && section.scoreMode === 'none') {
+        section.scoreMode = 'per-question'
+      }
+      const q = createStandardQuestion({ stem, score })
+      section.items.push(q)
+      currentQuestion = q
+      activeSubIndex = -1
+      tagMode = 'stem'
     }
   }
 
   for (const section of sections) {
+    if (snippetMode) {
+      for (const item of section.items) {
+        if (item.kind === 'standard' && item.options.length === 0) {
+          const inline = splitInlineOptionsFromPlainStem(item.stem)
+          if (inline) {
+            item.stem = inline.stem
+            item.options = inline.options
+          }
+        } else if (item.kind === 'group') {
+          for (const child of item.questions) {
+            if (child.options.length === 0) {
+              const inline = splitInlineOptionsFromPlainStem(child.stem)
+              if (inline) {
+                child.stem = inline.stem
+                child.options = inline.options
+              }
+            }
+          }
+        }
+      }
+    }
+
     const totalScore = sectionTotalScores.get(section.id)
     if (totalScore !== undefined && section.scoreMode === 'none' && section.items.length > 0) {
       section.scoreMode = 'uniform'
@@ -592,9 +701,63 @@ function parseExamLines(inputLines: ParsedInputLine[]): ExamDocument {
   }
 
   return {
-    title: title || '未命名试卷',
-    sections,
+    doc: {
+      title: title || '未命名试卷',
+      sections,
+    },
+    hasExplicitSections,
   }
+}
+
+function parseExamLines(inputLines: ParsedInputLine[]): ExamDocument {
+  return parseExamLinesWithMeta(inputLines).doc
+}
+
+export interface ParsedQuestionsResult {
+  items: SectionItem[]
+  sections: ExamSection[]
+  hasExplicitSections: boolean
+  questionCount: number
+}
+
+function buildParsedQuestionsResult(parsed: ParseExamLinesResult): ParsedQuestionsResult {
+  const nonEmptySections = parsed.doc.sections.filter((sec) => sec.items.length > 0)
+  const items = nonEmptySections.flatMap((sec) => sec.items)
+  const questionCount = items.reduce(
+    (sum, item) => sum + (item.kind === 'group' ? item.questions.length : 1),
+    0,
+  )
+  return {
+    items,
+    sections: nonEmptySections,
+    hasExplicitSections: parsed.hasExplicitSections && nonEmptySections.length > 0,
+    questionCount,
+  }
+}
+
+export function parseExamQuestionsText(rawText: string): ParsedQuestionsResult {
+  const lines = rawText
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((rawLine) => {
+      const trimmed = rawLine.trim()
+      return { plainText: trimmed, richValue: trimmed }
+    })
+  return buildParsedQuestionsResult(parseExamLinesWithMeta(lines, { snippetMode: true }))
+}
+
+export function parseExamQuestionsRichHtml(rawHtml: string): ParsedQuestionsResult {
+  const lines = splitRichHtmlToLines(rawHtml, { preserveBlankLines: true })
+  return buildParsedQuestionsResult(parseExamLinesWithMeta(lines, { snippetMode: true }))
+}
+
+export function parseExamQuestions(rawValue: string): ParsedQuestionsResult {
+  if (!hasRichContent(rawValue)) {
+    return { items: [], sections: [], hasExplicitSections: false, questionCount: 0 }
+  }
+  return isRichTextHtml(rawValue)
+    ? parseExamQuestionsRichHtml(rawValue)
+    : parseExamQuestionsText(rawValue)
 }
 
 export function parseExamText(rawText: string): ExamDocument {

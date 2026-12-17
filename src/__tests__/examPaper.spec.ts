@@ -12,9 +12,13 @@ import { buildExamDocxBytes, buildExamDocumentXml, EXAM_STATE_XML_PATH } from '@
 import {
   parseExamDocx,
   parseExamJson,
+  parseExamQuestions,
   parseExamRichHtml,
   parseExamText,
 } from '@/lib/exam-paper/parser'
+import { createExamPaperEditor } from '@/composables/useExamPaperEditor'
+import { isMobileDevice } from '@/lib/device'
+import router from '@/router'
 import { createSampleExamDocument } from '@/lib/exam-paper/presets'
 import {
   buildRenderedParagraphs,
@@ -400,7 +404,7 @@ describe('ExamPaperView UX', () => {
 
     const routerSource = readFileSync(resolve(process.cwd(), 'src/router/index.ts'), 'utf8')
     expect(routerSource).toMatch(
-      /path:\s*'\/tools\/exam-paper'[^}]*?meta:\s*\{\s*fullscreen:\s*true\s*\}/,
+      /path:\s*'\/tools\/exam-paper'[^}]*?meta:\s*\{[^}]*fullscreen:\s*true[^}]*\}/,
     )
 
     const wrapper = mount(ExamPaperView, {
@@ -668,5 +672,210 @@ describe('exam-paper rich text formatting, paste sanitization, and docx round-tr
     const editedDocxBytes = createZipBytes(repackEntries)
     const reparsedEdited = await parseExamDocx(editedDocxBytes)
     expect(reparsedEdited.title).toBe('老师在Word里改过的新标题')
+  })
+})
+
+describe('exam-paper paste single or multiple questions recognition & append', () => {
+  it('recognizes a single unnumbered choice question with flexible tags and score prefix', () => {
+    const raw = [
+      '（3分）下列关于细胞呼吸的说法正确的是（ ）',
+      'A. 细胞呼吸只在线粒体中进行',
+      'B. 有氧呼吸产生大量 ATP',
+      'C. 无氧呼吸不释放能量',
+      'D. 乳酸发酵产生二氧化碳',
+      '答案：B',
+      '解析：有氧呼吸在线粒体和细胞质基质中进行，释放大量能量。',
+      '难度：较易',
+      '知识点：细胞呼吸，能量代谢',
+    ].join('\n')
+
+    const res = parseExamQuestions(raw)
+    expect(res.hasExplicitSections).toBe(false)
+    expect(res.questionCount).toBe(1)
+    expect(res.items.length).toBe(1)
+
+    const q = res.items[0]
+    expect(q?.kind).toBe('standard')
+    if (!q || q.kind !== 'standard') throw new Error('Expected standard question')
+    expect(q.score).toBe(3)
+    expect(q.stem).toBe('下列关于细胞呼吸的说法正确的是（ ）')
+    expect(q.options.map((o) => o.label)).toEqual(['A', 'B', 'C', 'D'])
+    expect(q.options[1]?.text).toBe('有氧呼吸产生大量 ATP')
+    expect(q.answer).toBe('B')
+    expect(q.analysis).toContain('有氧呼吸在线粒体')
+    expect(q.difficulty).toBe('较易')
+    expect(q.knowledgePoints).toBe('细胞呼吸；能量代谢')
+  })
+
+  it('recognizes a single unnumbered compound question and inline-option choice question', () => {
+    const compoundRaw = [
+      '已知函数 f(x) = x^2 - 2x + 1。',
+      '（1）求 f(x) 的最小值；',
+      '（2）解不等式 f(x) > 4。',
+    ].join('\n')
+
+    const compoundRes = parseExamQuestions(compoundRaw)
+    expect(compoundRes.questionCount).toBe(1)
+    const cq = compoundRes.items[0]
+    expect(cq?.kind).toBe('compound')
+    if (!cq || cq.kind !== 'compound') throw new Error('Expected compound question')
+    expect(cq.stem).toContain('f(x) = x^2 - 2x + 1')
+    expect(cq.subQuestions.length).toBe(2)
+    expect(cq.subQuestions[0]?.stem).toBe('求 f(x) 的最小值；')
+
+    const inlineChoice = parseExamQuestions('下列属于金属元素的是（ ） A. 氧 B. 铁 C. 碳 D. 氮')
+    expect(inlineChoice.questionCount).toBe(1)
+    const iq = inlineChoice.items[0]
+    expect(iq?.kind).toBe('standard')
+    if (!iq || iq.kind !== 'standard') throw new Error('Expected standard question')
+    expect(iq.stem).toBe('下列属于金属元素的是（ ）')
+    expect(iq.options).toEqual([
+      { label: 'A', text: '氧' },
+      { label: 'B', text: '铁' },
+      { label: 'C', text: '碳' },
+      { label: 'D', text: '氮' },
+    ])
+  })
+
+  it('recognizes multiple numbered and unnumbered questions (with or without blank lines)', () => {
+    const unnumberedChoices = [
+      '题目甲（ ）',
+      'A. 一  B. 二  C. 三  D. 四',
+      '答案：A',
+      '题目乙（ ）',
+      'A. 五  B. 六  C. 七  D. 八',
+      '答案：D',
+    ].join('\n')
+
+    const resChoices = parseExamQuestions(unnumberedChoices)
+    expect(resChoices.questionCount).toBe(2)
+    const choice1 = resChoices.items[0]
+    const choice2 = resChoices.items[1]
+    expect(choice1?.kind).toBe('standard')
+    expect(choice2?.kind).toBe('standard')
+    if (choice1?.kind !== 'standard' || choice2?.kind !== 'standard') {
+      throw new Error('Expected standard questions')
+    }
+    expect(choice1.stem).toBe('题目甲（ ）')
+    expect(choice1.answer).toBe('A')
+    expect(choice2.stem).toBe('题目乙（ ）')
+    expect(choice2.answer).toBe('D')
+
+    const blankSeparatedEssays = [
+      '请简述光合作用光反应阶段的主要过程。',
+      '',
+      '请简述光合作用暗反应阶段的主要过程。',
+    ].join('\n')
+
+    const resEssays = parseExamQuestions(blankSeparatedEssays)
+    expect(resEssays.questionCount).toBe(2)
+    expect(resEssays.items.map((it) => (it.kind === 'standard' ? it.stem : ''))).toEqual([
+      '请简述光合作用光反应阶段的主要过程。',
+      '请简述光合作用暗反应阶段的主要过程。',
+    ])
+  })
+
+  it('preserves rich formatting and blank-line splits when pasting rich HTML questions', () => {
+    const html = [
+      '<p>请赏析文中<u data-underline="wave">画波浪线句子</u>的表达效果。</p>',
+      '<p></p>',
+      '<p>下列对<span data-emphasis="dot">加点词</span>解释正确的一项是（ ）</p>',
+      '<p>A. 解释一</p>',
+      '<p>B. 解释二</p>',
+    ].join('')
+
+    const res = parseExamQuestions(html)
+    expect(res.questionCount).toBe(2)
+    const first = res.items[0]
+    const second = res.items[1]
+    expect(first?.kind).toBe('standard')
+    expect(second?.kind).toBe('standard')
+    if (first?.kind !== 'standard' || second?.kind !== 'standard') {
+      throw new Error('Expected standard questions')
+    }
+    expect(first.stem).toContain('data-underline="wave"')
+    expect(second.stem).toContain('data-emphasis="dot"')
+    expect(second.options.length).toBe(2)
+  })
+
+  it('recognizes explicit sections and group passages in pasted snippets', () => {
+    const raw = [
+      '一、选择题（每小题2分）',
+      '1. 题干一（ ）',
+      'A. 甲  B. 乙',
+      '二、阅读理解',
+      '（一）阅读下面短文。',
+      '短文内容第一段。',
+      '2. 短文主旨是（ ）',
+      'A. 主题一  B. 主题二',
+    ].join('\n')
+
+    const res = parseExamQuestions(raw)
+    expect(res.hasExplicitSections).toBe(true)
+    expect(res.sections.length).toBe(2)
+    expect(res.questionCount).toBe(2)
+    expect(res.sections[1]?.items[0]?.kind).toBe('group')
+  })
+
+  it('appends recognized items into target section, replaces single blank placeholder, reveals answer fields, and supports undo', () => {
+    const editor = createExamPaperEditor()
+    editor.loadPresetDocument('empty')
+    const firstSec = editor.doc.value.sections[0]
+    expect(firstSec).toBeDefined()
+    if (!firstSec) throw new Error('Expected initial section')
+
+    // Initial blank section has 1 empty placeholder question
+    expect(firstSec.items.length).toBe(1)
+
+    const batch1 = parseExamQuestions('题干一（ ）\nA. 甲\nB. 乙\n答案：A')
+    const added1 = editor.appendItemsToSection(firstSec.id, batch1.items)
+    expect(added1).toBe(1)
+    // Empty placeholder was replaced rather than kept
+    expect(firstSec.items.length).toBe(1)
+    expect(editor.advancedFields.value.answer).toBe(true)
+
+    const batch2 = parseExamQuestions('1. 题干二（ ）\nA. 丙\nB. 丁\n2. 题干三（ ）\nA. 戊\nB. 己')
+    const added2 = editor.appendItemsToSection(firstSec.id, batch2.items)
+    expect(added2).toBe(2)
+    expect(firstSec.items.length).toBe(3)
+
+    // Undo cleanly restores state before batch2
+    expect(editor.undo()).toBe(true)
+    expect(editor.doc.value.sections[0]?.items.length).toBe(1)
+  })
+
+  it('detects mobile devices and intercepts /tools/exam-paper to /desktop-only on mobile', async () => {
+    expect(
+      isMobileDevice({
+        userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148',
+        isCoarseNarrowViewport: false,
+      }),
+    ).toBe(true)
+    expect(
+      isMobileDevice({
+        userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36',
+        isCoarseNarrowViewport: false,
+      }),
+    ).toBe(false)
+
+    const uaSpy = vi
+      .spyOn(window.navigator, 'userAgent', 'get')
+      .mockReturnValue(
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148',
+      )
+
+    try {
+      await router.push('/tools/exam-paper')
+      await router.isReady()
+      expect(router.currentRoute.value.name).toBe('desktop-only')
+      expect(router.currentRoute.value.query.from).toBe('/tools/exam-paper')
+    } finally {
+      uaSpy.mockRestore()
+    }
+
+    // On desktop, navigating to /desktop-only?from=/tools/exam-paper redirects back to /tools/exam-paper
+    await router.push('/')
+    await router.push('/desktop-only?from=/tools/exam-paper')
+    expect(router.currentRoute.value.path).toBe('/tools/exam-paper')
   })
 })

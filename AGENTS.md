@@ -52,7 +52,8 @@
 - 类型检查: `pnpm type-check`
 - 代码检查: `pnpm lint`
 - 代码格式化: `pnpm format`
-- 运行测试: `pnpm test:unit`
+- 运行单元测试: `pnpm test:unit`
+- 运行端到端测试: `pnpm test:e2e`
 
 ## 项目结构
 ```
@@ -84,6 +85,10 @@ src/
 5. 同步或新增 `src/components/ui/` 下的单词命名 `.vue` 组件（如 `Button.vue`、`Card.vue`、`Input.vue`）时，需保留 `defineOptions({ name: 'Ui...' })`，以符合 ESLint `vue/multi-word-component-names` 规则
 6. 本项目 `tsconfig.app.json` 开启 `"noUncheckedIndexedAccess": true`，且 `oxlint` 启用 `unicorn/no-new-array`：同步上游 TS 工具代码时需补充数组索引空值守卫，并使用 `Array.from({ length })` 替代 `new Array(n)`
 7. 涉及浏览器媒体查询的组件逻辑（如 `theme-provider`）需守卫 `typeof window.matchMedia === 'function'`，确保 Vitest (`jsdom`) 测试环境兼容
+
+## 测试规范
+1. 新增功能或改动核心交互/路由行为时，除单元测试（`src/__tests__/`）外，**必须补充对应的 Playwright 端到端测试**（`e2e/*.spec.ts`）。
+2. **推送代码（`git push`）前必须运行 `pnpm test:e2e` 且全部端到端测试通过**，未通过严禁推送。
 
 ## 添加新工具页面
 1. 在 `src/views/` 创建新的 Vue 组件

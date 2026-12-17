@@ -277,4 +277,118 @@ test.describe('Exam Paper Tool End-to-End', () => {
     await expect(preview).not.toContainText('绝密解析内容')
     await expect(preview).not.toContainText('【答案】')
   })
+
+  test('5. 粘贴识题：粘贴单个无题号富文本题目自动识别并替换初始空白题，自动展开答案与解析', async ({
+    page,
+  }) => {
+    await page.getByRole('button', { name: '粘贴识题' }).first().click()
+    const dialog = page.getByRole('dialog')
+    await expect(dialog).toBeVisible()
+
+    const pasteEditor = dialog.locator('.ProseMirror')
+    await pasteRichHtml(
+      pasteEditor,
+      `
+      <p>下列对<span style="text-emphasis: dot;">加点</span>字与<span style="text-decoration: underline wavy;">波浪线语句</span>分析正确的是（  ）</p>
+      <p>A.细胞呼吸只在线粒体中进行</p>
+      <p>B.有氧呼吸产生大量 ATP</p>
+      <p>C.无氧呼吸不释放能量</p>
+      <p>D.乳酸发酵产生二氧化碳</p>
+      <p>答案：B</p>
+      <p>解析：有氧呼吸在线粒体和细胞质基质中进行。</p>
+    `,
+    )
+
+    await expect(dialog).toContainText('已识别 1 道题')
+    await expect(dialog).toContainText('选择题 · 4选项')
+    await expect(dialog).toContainText('含答案')
+    await expect(dialog).toContainText('含解析')
+
+    await dialog.getByRole('button', { name: '识别并追加 1 道题' }).click()
+    await expect(dialog).toBeHidden()
+
+    // 初始空白占位题已被替换，共 1 题且保留富文本与答案解析
+    await expect(page.getByText('共 1 题')).toBeVisible()
+    const preview = page.locator('.exam-rich-content').last()
+    await expect(preview.locator('[data-emphasis="dot"]')).toHaveText('加点')
+    await expect(preview.locator('[data-underline="wave"]')).toHaveText('波浪线语句')
+    await expect(preview).toContainText('B.有氧呼吸产生大量 ATP')
+    await expect(preview).toContainText('【答案】B')
+    await expect(preview).toContainText('【解析】有氧呼吸在线粒体和细胞质基质中进行。')
+  })
+
+  test('6. 粘贴识题：粘贴多个题目连续追加到当前大题，并支持一键撤销', async ({ page }) => {
+    // 先追加第 1 批（2 道带题号选择题）
+    await page.getByRole('button', { name: '粘贴识题' }).first().click()
+    const dialog = page.getByRole('dialog')
+    await pasteRichHtml(
+      dialog.locator('.ProseMirror'),
+      `
+      <p>1. 下列属于金属元素的是（ ）</p>
+      <p>A. 氧  B. 铁  C. 碳  D. 氮</p>
+      <p>2. 水的化学式是（ ）</p>
+      <p>A. H<sub>2</sub>O  B. CO<sub>2</sub>  C. O<sub>2</sub>  D. N<sub>2</sub></p>
+    `,
+    )
+    await expect(dialog).toContainText('已识别 2 道题')
+    await dialog.getByRole('button', { name: '识别并追加 2 道题' }).click()
+    await expect(dialog).toBeHidden()
+    await expect(page.getByText('共 2 题')).toBeVisible()
+
+    // 再从大题栏追加第 2 批（2 道无题号空行分隔题）
+    await page.locator('[aria-label="试题聚焦编辑区"]').getByRole('button', { name: '粘贴识题' }).click()
+    await pasteRichHtml(
+      dialog.locator('.ProseMirror'),
+      `
+      <p>请简述光合作用光反应阶段的主要过程。</p>
+      <p></p>
+      <p>请简述光合作用暗反应阶段的主要过程。</p>
+    `,
+    )
+    await expect(dialog).toContainText('已识别 2 道题')
+    await dialog.getByRole('button', { name: '识别并追加 2 道题' }).click()
+    await expect(dialog).toBeHidden()
+
+    await expect(page.getByText('共 4 题')).toBeVisible()
+    const preview = page.locator('.exam-rich-content').last()
+    await expect(preview).toContainText('下列属于金属元素的是')
+    await expect(preview).toContainText('请简述光合作用暗反应阶段的主要过程。')
+
+    // 点击撤销，回退到第 1 批的 2 道题
+    await page.getByRole('button', { name: '撤销' }).click()
+    await expect(page.getByText('共 2 题')).toBeVisible()
+    await expect(preview).not.toContainText('请简述光合作用暗反应阶段的主要过程。')
+  })
+})
+
+test.describe('Exam Paper Mobile Route Guard', () => {
+  test('7. 手机设备访问 /tools/exam-paper 自动跳转到电脑端提示页，电脑端访问提示页自动跳回', async ({
+    browser,
+    page,
+  }) => {
+    const mobileContext = await browser.newContext({
+      userAgent:
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+      isMobile: true,
+    })
+
+    try {
+      const mobilePage = await mobileContext.newPage()
+      await mobilePage.goto('/tools/exam-paper')
+      await expect(mobilePage).toHaveURL(/\/desktop-only\?from=(?:\/|%2F)tools(?:\/|%2F)exam-paper/)
+      await expect(mobilePage.getByRole('heading', { name: '请使用电脑浏览器打开' })).toBeVisible()
+      await expect(mobilePage.getByText('试卷模板生成')).toBeVisible()
+      await expect(mobilePage.getByRole('button', { name: '复制链接发送到电脑' })).toBeVisible()
+      await expect(mobilePage.getByRole('link', { name: '返回工具集首页' })).toBeVisible()
+    } finally {
+      await mobileContext.close()
+    }
+
+    // 电脑端直接打开被拦截后的提示链接，自动重定向回 /tools/exam-paper
+    await page.goto('/desktop-only?from=%2Ftools%2Fexam-paper')
+    await expect(page).toHaveURL(/\/tools\/exam-paper$/)
+    await expect(page.locator('#exam-title')).toBeVisible()
+  })
 })

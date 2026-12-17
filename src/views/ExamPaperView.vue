@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   Check,
   CheckCircle2,
+  ClipboardPaste,
   Download,
   Eye,
   EyeOff,
@@ -27,6 +28,7 @@ import ExamFocusedEditor from '@/components/exam-paper/ExamFocusedEditor.vue'
 import ExamImportDialog from '@/components/exam-paper/ExamImportDialog.vue'
 import ExamOutlineSidebar from '@/components/exam-paper/ExamOutlineSidebar.vue'
 import ExamPaperPreview from '@/components/exam-paper/ExamPaperPreview.vue'
+import ExamPasteQuestionsDialog from '@/components/exam-paper/ExamPasteQuestionsDialog.vue'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import {
   AlertDialog,
@@ -113,6 +115,7 @@ provide(examPaperContextKey, editor)
 const mobileTab = ref<'edit' | 'preview'>('edit')
 const outlineSheetOpen = ref(false)
 const importDialogOpen = ref(false)
+const pasteDialogOpen = ref(false)
 const specDialogOpen = ref(false)
 const advancedDialogOpen = ref(false)
 const exportDialogOpen = ref(false)
@@ -255,6 +258,26 @@ function handleImportApply(imported: ExamDocument, mode: 'replace' | 'append') {
     notify('已导入并替换试卷', `共导入 ${imported.sections.length} 个大题。`, 'success')
   } else {
     notify('已追加大题', `向当前试卷追加了 ${imported.sections.length} 个大题。`, 'success')
+  }
+}
+
+function handleQuestionsAppended(payload: {
+  questionCount: number
+  sectionCount: number
+  targetLabel: string
+}) {
+  if (payload.sectionCount > 0) {
+    notify(
+      `已追加 ${payload.questionCount} 道题`,
+      `共追加 ${payload.sectionCount} 个大题至${payload.targetLabel}，可随时点击“撤销”恢复。`,
+      'success',
+    )
+  } else {
+    notify(
+      `已追加 ${payload.questionCount} 道题`,
+      `已追加到「${payload.targetLabel}」末尾，可随时点击“撤销”恢复。`,
+      'success',
+    )
   }
 }
 
@@ -441,6 +464,17 @@ function handlePreviewSelect(payload: { sectionId?: string; itemId?: string; chi
           variant="secondary"
           size="sm"
           class="min-h-9 px-3 text-[13px]"
+          @click="pasteDialogOpen = true"
+        >
+          <ClipboardPaste class="size-4" />
+          粘贴识题
+        </Button>
+
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          class="min-h-9 px-3 text-[13px]"
           @click="importDialogOpen = true"
         >
           <Upload class="size-4" />
@@ -541,7 +575,7 @@ function handlePreviewSelect(payload: { sectionId?: string; itemId?: string; chi
         class="min-h-0 min-w-0 flex-col"
         :class="mobileTab === 'edit' ? 'flex' : 'hidden xl:flex'"
       >
-        <ExamFocusedEditor />
+        <ExamFocusedEditor @open-paste="pasteDialogOpen = true" />
       </div>
 
       <!-- Zone 3: Bidirectional Live Preview -->
@@ -577,6 +611,12 @@ function handlePreviewSelect(payload: { sectionId?: string; itemId?: string; chi
 
     <!-- Import Dialog -->
     <ExamImportDialog v-model:open="importDialogOpen" @apply="handleImportApply" />
+
+    <!-- Paste Questions Recognition Dialog -->
+    <ExamPasteQuestionsDialog
+      v-model:open="pasteDialogOpen"
+      @appended="handleQuestionsAppended"
+    />
 
     <!-- Smart Export Word Dialog -->
     <Dialog v-model:open="exportDialogOpen">

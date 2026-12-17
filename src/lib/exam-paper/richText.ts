@@ -948,15 +948,17 @@ export function trimRichParagraphBlocks(blocks: RichBlock[]): RichBlock[] {
  */
 export function splitRichHtmlToLines(
   rawHtml: string,
+  options: { preserveBlankLines?: boolean } = {},
 ): Array<{ plainText: string; richValue: string; isTable: boolean }> {
+  const { preserveBlankLines = false } = options
   if (!rawHtml) return []
   const strippedComments = rawHtml.replace(/<!--[\s\S]*?-->/g, '')
   if (typeof DOMParser === 'undefined') {
-    return strippedComments
+    const fallback = strippedComments
       .replace(/<[^>]+>/g, '')
       .split(/\r\n?|\n/)
       .map((line) => ({ plainText: line.trim(), richValue: line.trim(), isTable: false }))
-      .filter((item) => item.plainText.length > 0)
+    return preserveBlankLines ? fallback : fallback.filter((item) => item.plainText.length > 0)
   }
 
   const parser = new DOMParser()
@@ -985,11 +987,17 @@ export function splitRichHtmlToLines(
       }
     }
 
+    let emittedInBlock = 0
     for (let idx = 0; idx < subRunGroups.length; idx += 1) {
       const runs = subRunGroups[idx] ?? []
       const hasMedia = runs.some((r) => r.type === 'image')
       const plainText = runsToPlainText(runs).trim()
-      if (!plainText && !hasMedia) continue
+      if (!plainText && !hasMedia) {
+        if (preserveBlankLines && emittedInBlock > 0 && idx < subRunGroups.length - 1) {
+          lines.push({ plainText: '', richValue: '', isTable: false })
+        }
+        continue
+      }
       const subBlock: RichParagraphBlock = {
         type: 'paragraph',
         align: idx === 0 ? block.align : undefined,
@@ -998,6 +1006,11 @@ export function splitRichHtmlToLines(
       }
       const richValue = richBlocksToHtml([subBlock], { preferPlainText: true })
       lines.push({ plainText: plainText || '[图片]', richValue, isTable: false })
+      emittedInBlock += 1
+    }
+
+    if (preserveBlankLines && emittedInBlock === 0) {
+      lines.push({ plainText: '', richValue: '', isTable: false })
     }
   }
 

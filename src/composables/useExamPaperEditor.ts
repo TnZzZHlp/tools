@@ -27,6 +27,7 @@ import {
   type PaperStats,
   type ValidationIssue,
 } from '@/lib/exam-paper/render'
+import { hasRichContent } from '@/lib/exam-paper/richText'
 import {
   createCompoundQuestion,
   createDefaultOptions,
@@ -128,6 +129,13 @@ export interface ExamPaperEditorContext {
     kind: 'standard' | 'compound' | 'group',
     insertAfterId?: string,
   ) => void
+  appendItemsToSection: (
+    sectionId: string,
+    items: SectionItem[],
+    options?: {
+      autoEnableAdvancedFields?: boolean
+    },
+  ) => number
   batchAddStandardQuestions: (sectionId: string, count: number) => void
   addNextQuestion: () => void
   moveItem: (sectionId: string, itemId: string, delta: -1 | 1) => void
@@ -169,8 +177,27 @@ export const examPaperContextKey: InjectionKey<ExamPaperEditorContext> = Symbol(
 
 const MAX_UNDO_HISTORY = 25
 
-function isChoiceLikeTitle(title: string): boolean {
-  return /选择|阅读|完形/.test(title)
+function cloneSectionWithFreshIds(section: ExamSection): ExamSection {
+  return createSection({
+    title: section.title,
+    scoreMode: section.scoreMode,
+    scorePerQuestion: section.scorePerQuestion,
+    items: section.items.map(cloneItemWithFreshIds),
+  })
+}
+
+function isEmptyStandardPlaceholder(item: SectionItem | undefined): boolean {
+  if (!item || item.kind !== 'standard') return false
+  if (hasRichContent(item.stem)) return false
+  if (hasRichContent(item.answer) || hasRichContent(item.analysis)) return false
+  if (item.steps.some((step) => hasRichContent(step))) return false
+  if (item.options.some((opt) => hasRichContent(opt.text))) return false
+  if (item.difficulty || item.knowledgePoints.trim()) return false
+  return true
+}
+
+function countQuestionsInItems(items: SectionItem[]): number {
+  return items.reduce((sum, item) => sum + (item.kind === 'group' ? item.questions.length : 1), 0)
 }
 
 function cloneItemWithFreshIds(item: SectionItem): SectionItem {
@@ -619,6 +646,82 @@ export function createExamPaperEditor(): ExamPaperEditorContext {
     }
   }
 
+  function isChoiceLikeTitle(title: string): boolean {
+    return /选择|阅读|完形/.test(title)
+  }
+
+  function revealAdvancedFieldsForItems(items: SectionItem[]) {
+    for (const item of items) {
+      if (item.kind === 'standard') {
+        if (hasRichContent(item.answer)) advancedFields.value.answer = true
+        if (hasRichContent(item.analysis) || item.steps.some((s) => hasRichContent(s))) {
+          advancedFields.value.analysis = true
+        }
+        if (item.difficulty) advancedFields.value.difficulty = true
+        if (item.knowledgePoints.trim()) advancedFields.value.knowledge = true
+      } else if (item.kind === 'compound') {
+        if (item.difficulty) advancedFields.value.difficulty = true
+        if (item.knowledgePoints.trim()) advancedFields.value.knowledge = true
+        for (const sub of item.subQuestions) {
+          if (hasRichContent(sub.answer)) advancedFields.value.answer = true
+          if (hasRichContent(sub.analysis) || sub.steps.some((s) => hasRichContent(s))) {
+            advancedFields.value.analysis = true
+          }
+        }
+      } else if (item.kind === 'group') {
+        for (const child of item.questions) {
+          if (hasRichContent(child.answer)) advancedFields.value.answer = true
+          if (hasRichContent(child.analysis) || child.steps.some((s) => hasRichContent(s))) {
+            advancedFields.value.analysis = true
+          }
+        }
+      }
+    }
+  }
+
+  function appendItemsToSection(
+    sectionId: string,
+    items: SectionItem[],
+    options: { autoEnableAdvancedFields?: boolean } = {},
+  ): number {
+    if (items.length === 0) return 0
+    const section = doc.value.sections.find((s) => s.id === sectionId)
+    if (!section) return 0
+
+    pushUndoSnapshot()
+    const cloned = items.map(cloneItemWithFreshIds)
+
+    if (section.items.length === 1 && isEmptyStandardPlaceholder(section.items[0])) {
+      section.items.splice(0, 1, ...cloned)
+    } else {
+      section.items.push(...cloned)
+    }
+
+    const hasPerQuestionScore = cloned.some((item) =>
+      item.kind === 'group'
+        ? item.questions.some((child) => typeof child.score === 'number' && child.score > 0)
+        : typeof item.score === 'number' && item.score > 0,
+    )
+    if (hasPerQuestionScore && section.scoreMode === 'none') {
+      section.scoreMode = 'per-question'
+    }
+
+    if (options.autoEnableAdvancedFields !== false) {
+      revealAdvancedFieldsForItems(cloned)
+    }
+
+    const firstAdded = cloned[0]
+    if (firstAdded) {
+      selectItem(
+        section.id,
+        firstAdded.id,
+        firstAdded.kind === 'group' ? (firstAdded.questions[0]?.id ?? null) : null,
+      )
+    }
+
+    return countQuestionsInItems(cloned)
+  }
+
   function buildNewItemForSection(
     section: ExamSection,
     kind: 'standard' | 'compound' | 'group',
@@ -932,6 +1035,7 @@ export function createExamPaperEditor(): ExamPaperEditorContext {
     pushUndoSnapshot()
     if (mode === 'replace') {
       doc.value = imported
+      revealAdvancedFieldsForItems(imported.sections.flatMap((sec) => sec.items))
       const sec = imported.sections[0]
       if (sec) {
         selectSection(sec.id)
@@ -940,8 +1044,10 @@ export function createExamPaperEditor(): ExamPaperEditorContext {
       }
       return
     }
-    doc.value.sections.push(...imported.sections)
-    const firstAdded = imported.sections[0]
+    const clonedSections = imported.sections.map(cloneSectionWithFreshIds)
+    doc.value.sections.push(...clonedSections)
+    revealAdvancedFieldsForItems(clonedSections.flatMap((sec) => sec.items))
+    const firstAdded = clonedSections[0]
     if (firstAdded) {
       selectSection(firstAdded.id)
     }
@@ -1007,6 +1113,7 @@ export function createExamPaperEditor(): ExamPaperEditorContext {
     moveSection,
     removeSection,
     addItem,
+    appendItemsToSection,
     batchAddStandardQuestions,
     addNextQuestion,
     moveItem,

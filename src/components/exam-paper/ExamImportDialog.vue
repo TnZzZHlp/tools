@@ -20,6 +20,7 @@ import {
   parseExamDocx,
   parseExamJson,
   parseExamPdf,
+  parseExamQuestions,
   parseExamRichHtml,
   parseExamText,
 } from '@/lib/exam-paper/parser'
@@ -52,6 +53,18 @@ const parsedTextResult = computed(() => {
     const doc = isRichTextHtml(rawText.value)
       ? parseExamRichHtml(rawText.value)
       : parseExamText(rawText.value)
+    if (doc.sections.length === 0) {
+      const snippet = parseExamQuestions(rawText.value)
+      if (snippet.sections.length > 0) {
+        return {
+          doc: {
+            title: '粘贴识别题目',
+            sections: snippet.sections,
+          },
+          error: '',
+        }
+      }
+    }
     return { doc, error: '' }
   } catch (err) {
     return { doc: null, error: err instanceof Error ? err.message : '文本解析失败。' }

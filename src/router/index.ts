@@ -1,4 +1,5 @@
 import { createRouter, createWebHistory } from 'vue-router'
+import { isMobileDevice } from '@/lib/device'
 import HomeView from '@/views/HomeView.vue'
 
 const router = createRouter({
@@ -66,8 +67,14 @@ const router = createRouter({
     {
       path: '/tools/exam-paper',
       name: 'exam-paper-generator',
-      meta: { fullscreen: true },
+      meta: { fullscreen: true, desktopOnly: true },
       component: () => import('@/views/ExamPaperView.vue'),
+    },
+    {
+      path: '/desktop-only',
+      name: 'desktop-only',
+      meta: { fullscreen: true },
+      component: () => import('@/views/DesktopOnlyView.vue'),
     },
     {
       path: '/tools/answer-sheet',
@@ -113,6 +120,28 @@ const router = createRouter({
       component: () => import('@/views/NovelReaderView.vue'),
     },
   ],
+})
+
+router.beforeEach((to) => {
+  if (to.meta.desktopOnly && isMobileDevice()) {
+    return {
+      name: 'desktop-only',
+      query: { from: to.fullPath },
+      replace: true,
+    }
+  }
+
+  if (to.name === 'desktop-only' && !isMobileDevice()) {
+    const rawFrom = Array.isArray(to.query.from) ? to.query.from[0] : to.query.from
+    if (
+      typeof rawFrom === 'string' &&
+      rawFrom.startsWith('/') &&
+      !rawFrom.startsWith('//') &&
+      rawFrom !== '/desktop-only'
+    ) {
+      return { path: rawFrom, replace: true }
+    }
+  }
 })
 
 export default router
